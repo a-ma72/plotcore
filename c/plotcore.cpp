@@ -1413,6 +1413,12 @@ plotcore_status plotcore_set_text(plotcore_figure* figure, const char* name, con
                 return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such wheel: ") + value);
             }
         }
+        else if (key == "zoomModifiers") {
+            if (!zoomModifiersOf(value, settings.zoomModifiers)) {
+                return fail(PLOTCORE_ERROR_ARGUMENT,
+                            std::string("no such zoom modifiers: ") + value);
+            }
+        }
         else if (key == "frame") {
             if (!frameOf(value, settings.frame)) {
                 return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such frame: ") + value);
@@ -1584,6 +1590,9 @@ plotcore_status plotcore_get_text(const plotcore_figure* figure, const char* nam
         }
         if (key == "wheelZoom") {
             return copyText(wheelZoomName(settings.wheelZoom), buffer, capacity, length);
+        }
+        if (key == "zoomModifiers") {
+            return copyText(zoomModifiersName(settings.zoomModifiers), buffer, capacity, length);
         }
         if (key == "frame") {
             return copyText(frameName(settings.frame), buffer, capacity, length);

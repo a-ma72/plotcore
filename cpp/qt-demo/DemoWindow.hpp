@@ -189,6 +189,7 @@ private:
     // Gestures.
     QCheckBox* viewGestures_ = nullptr;
     QComboBox* wheelZoom_ = nullptr;
+    QComboBox* zoomModifiers_ = nullptr;
     QCheckBox* pointClicks_ = nullptr;
     QComboBox* bandButton_ = nullptr;
     QComboBox* doubleClick_ = nullptr;

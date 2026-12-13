@@ -60,8 +60,11 @@ enum class ZoomAxes
     Y,
 };
 
-/// Shift alone is x, Control alone is y, anything else is both.
-[[nodiscard]] ZoomAxes zoomAxesFor(bool shift, bool control);
+/// Shift alone is x and Control alone is y, unless `shiftIsY`, in which case
+/// those two are exchanged. Anything else is both. Without `shiftIsY` the names
+/// are the pane's directions and zoomAt swaps them when the pane is flipped.
+/// With it they are the data axes, and a flipped pane does not rename them.
+[[nodiscard]] ZoomAxes zoomAxesFor(bool shift, bool control, bool shiftIsY = false);
 
 /// A zoom says where it is going: the x under the pointer and the factor, for
 /// the store to read ahead towards. See PlotFocus.
@@ -153,7 +156,7 @@ public:
     PaneRect area;
     double maxZoom = 256.0;
     double panKeep = 0.25;
-    /// A band under this many pixels on either side is a slip, not a window.
+    /// A band under this many pixels on a side it takes is a slip, not a window.
     double minimumBand = 12.0;
 
     [[nodiscard]] double viewMinX() const { return x.viewLow(); }
@@ -164,17 +167,21 @@ public:
     [[nodiscard]] bool zoomed() const;
     void reset();
 
-    /// The wheel, held still under (`px`, `py`). The focus a zoom of x says it
-    /// is heading towards, when x moved.
-    std::optional<GestureFocus> zoomAt(double px, double py, double factor, ZoomAxes axes);
+    /// The wheel, held still under (`px`, `py`). `axes` names data axes, unless
+    /// `screenAxes`, in which case x is across the pane and y is up it and a
+    /// flipped pane swaps them. The focus a zoom of x says it is heading
+    /// towards, when x moved.
+    std::optional<GestureFocus> zoomAt(double px, double py, double factor, ZoomAxes axes,
+                                       bool screenAxes = false);
     /// A drag by (`dx`, `dy`) pixels. Clears any focus: a pan has none.
     void panBy(double dx, double dy);
     /// The four boxes: a window named in values, clipped to what the axes can
     /// draw.
     void setViewRange(double x0, double x1, double y0, double y1);
-    /// The band: the pixels between two corners, refused when either side is
-    /// under minimumBand. The focus is written to `focus` when it moved x.
-    bool zoomToRegion(double px0, double py0, double px1, double py1,
+    /// The band a right drag drew. `axes` names the data axes taken: y, x, or
+    /// both. A taken side under minimumBand refuses the band; a side that is
+    /// not taken is left as it was. The focus is written when the move changed x.
+    bool zoomToRegion(double px0, double py0, double px1, double py1, ZoomAxes axes,
                       std::optional<GestureFocus>* focus = nullptr);
 
     /// The value under a pane pixel. The band resolves through these, so its

@@ -454,6 +454,9 @@ static void contract(void)
     CHECK(plotcore_takes_wheel(figure, 0) == 0 && plotcore_takes_wheel(figure, PLOTCORE_CONTROL));
     CHECK(plotcore_set_text(figure, "wheelZoom", "sometimes") == PLOTCORE_ERROR_ARGUMENT);
     CHECK(plotcore_set_text(figure, "wheelZoom", "always") == PLOTCORE_OK);
+    CHECK(plotcore_set_text(figure, "zoomModifiers", "keycaps") == PLOTCORE_OK);
+    CHECK(plotcore_set_text(figure, "zoomModifiers", "sideways") == PLOTCORE_ERROR_ARGUMENT);
+    CHECK(plotcore_set_text(figure, "zoomModifiers", "viewer") == PLOTCORE_OK);
 
     plotcore_figure_free(figure);
 

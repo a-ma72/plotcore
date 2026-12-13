@@ -699,6 +699,13 @@ QWidget* DemoWindow::gesturesPanel()
     wheelZoom_->setToolTip(QStringLiteral("A wheel the figure does not take scrolls the page"));
     connect(wheelZoom_, &QComboBox::currentIndexChanged, this, settingsChanged);
     form->addRow(QStringLiteral("The wheel zooms"), wheelZoom_);
+    zoomModifiers_ = new QComboBox;
+    zoomModifiers_->addItems({QStringLiteral("viewer"), QStringLiteral("keycaps")});
+    zoomModifiers_->setToolTip(QStringLiteral(
+        "viewer: Shift is across the pane and Control is up it. keycaps: the arrow on "
+        "Shift is data y and Control below it is data x"));
+    connect(zoomModifiers_, &QComboBox::currentIndexChanged, this, settingsChanged);
+    form->addRow(QStringLiteral("Zoom keys"), zoomModifiers_);
     pointClicks_ = new QCheckBox(QStringLiteral("A click selects the point under it"));
     pointClicks_->setChecked(true);
     connect(pointClicks_, &QCheckBox::toggled, this, settingsChanged);
@@ -1351,6 +1358,7 @@ plotcore::FigureSettings DemoWindow::settings() const
     out.yAxis = yNumbered_->isChecked();
     out.viewGestures = viewGestures_->isChecked();
     (void)plotcore::wheelZoomOf(wheelZoom_->currentText().toStdString(), out.wheelZoom);
+    (void)plotcore::zoomModifiersOf(zoomModifiers_->currentText().toStdString(), out.zoomModifiers);
     out.pointClicks = pointClicks_->isChecked();
     (void)plotcore::bandButtonOf(bandButton_->currentText().toStdString(), out.bandButton);
     (void)plotcore::doubleClickOf(doubleClick_->currentText().toStdString(), out.doubleClick);
@@ -1784,6 +1792,8 @@ void DemoWindow::loadView()
     yNumbered_->setChecked(s.yAxis);
     viewGestures_->setChecked(s.viewGestures);
     wheelZoom_->setCurrentText(QString::fromLatin1(plotcore::wheelZoomName(s.wheelZoom)));
+    zoomModifiers_->setCurrentText(
+        QString::fromLatin1(plotcore::zoomModifiersName(s.zoomModifiers)));
     pointClicks_->setChecked(s.pointClicks);
     bandButton_->setCurrentText(QString::fromLatin1(plotcore::bandButtonName(s.bandButton)));
     doubleClick_->setCurrentText(QString::fromLatin1(plotcore::doubleClickName(s.doubleClick)));
@@ -2087,6 +2097,14 @@ int DemoWindow::selfTest(const QString& picture)
           "...and under Control, Control's wheel alone is the figure's");
     plot_->figure().resetView();
     wheelZoom_->setCurrentText(QStringLiteral("always"));
+    zoomModifiers_->setCurrentText(QStringLiteral("keycaps"));
+    wheel(middle, 240, Qt::ShiftModifier);
+    const plotcore::Scene keyed = frame();
+    check(keyed.x.low == open.x.low && keyed.x.high == open.x.high &&
+              keyed.y.high - keyed.y.low < open.y.high - open.y.low,
+          "keycaps: Shift zooms y alone");
+    zoomModifiers_->setCurrentText(QStringLiteral("viewer"));
+    plot_->figure().resetView();
     viewGestures_->setChecked(false);
     wheel(middle, 360, Qt::NoModifier);
     mouse(QEvent::MouseButtonPress, middle, Qt::LeftButton, Qt::NoModifier);

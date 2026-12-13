@@ -55,6 +55,7 @@
 #include "plotcore/Markers.hpp"
 #include "plotcore/Palettes.hpp"
 #include "plotcore/Plot.hpp"
+#include "plotcore/Projection.hpp"
 #include "plotcore/Ticks.hpp"
 
 #include <cstdint>
@@ -267,6 +268,23 @@ enum class WheelZoom
 [[nodiscard]] const char* wheelZoomName(WheelZoom zoom);
 [[nodiscard]] bool wheelZoomOf(const std::string& name, WheelZoom& out);
 
+/// Which keys zoom which axis, and what Shift does to a right drag.
+enum class ZoomModifiers
+{
+    /// Shift is across the pane, Control is up it. A right drag zooms both
+    /// axes; Shift and the band button select points while a scatter can be
+    /// selected.
+    Viewer,
+    /// The axes are read off the keycaps: the arrow on Shift is up, the wider
+    /// Control below it is across, a little frame of y over x. Shift is data y,
+    /// Control is data x, and a flipped pane does not swap them. A right drag
+    /// with either of them zooms that axis and does not select.
+    Keycaps,
+};
+
+[[nodiscard]] const char* zoomModifiersName(ZoomModifiers mode);
+[[nodiscard]] bool zoomModifiersOf(const std::string& name, ZoomModifiers& out);
+
 /// How a line is stroked along its length.
 enum class Dash
 {
@@ -401,6 +419,9 @@ struct FigureSettings
     /// leaves the plain wheel to the page, and asks takesWheel() which turns
     /// to hand over.
     WheelZoom wheelZoom = WheelZoom::Always;
+    /// Which keys zoom which axis, and whether Shift and a right drag selects
+    /// or zooms one axis. The viewer's reading is the default.
+    ZoomModifiers zoomModifiers = ZoomModifiers::Viewer;
     /// The ground the picture is for.
     bool dark = true;
     /// The picture a page would draw: the light scope, whatever is on screen.
@@ -1088,15 +1109,21 @@ public:
 
     // --- gestures, in pane pixels with y down -----------------------------
     /// A wheel turned by `angleDelta` eighths of a degree, as Qt counts them:
-    /// 120 is one notch. Shift is x, Control is y; Alt and Control together
-    /// scale the line under the pointer and nothing else. See WheelZoom.
+    /// 120 is one notch. Shift is across the pane and Control is up it, unless
+    /// zoomModifiers is Keycaps, in which case the keycaps' little frame is y
+    /// over x, Shift is data y and Control is data x, and a flipped pane does
+    /// not swap them. Alt and Control together scale the line under the
+    /// pointer and nothing else. See WheelZoom.
     void wheel(double px, double py, double angleDelta, Modifiers modifiers);
     /// Whether a wheel turned with these keys held is the figure's -- or the
     /// page's around it, which a host then leaves it to (WheelZoom).
     [[nodiscard]] bool takesWheel(Modifiers modifiers) const;
-    /// Left drags the view; right draws a band to zoom to; middle, or left
-    /// with Alt, moves the line under the pointer up and down its axis.
-    /// Control and a left click puts that line back.
+    /// Left drags the view; right draws a band to zoom to. Shift and the band
+    /// button select what that band holds, while a scatter can be selected;
+    /// zoomModifiers::Keycaps makes the right drag a zoom of one data axis
+    /// instead, the keys the wheel uses. Middle, or left with Alt, moves the
+    /// line under the pointer up and down its axis. Control and a left click
+    /// puts that line back.
     void press(double px, double py, Button button, Modifiers modifiers);
     void move(double px, double py, Modifiers modifiers);
     void release(double px, double py, Button button, Modifiers modifiers);
@@ -1276,6 +1303,7 @@ private:
     [[nodiscard]] bool barsOf(int index, const PlotLine& line, const PlotView& view, bool remember,
                               LineBars& out);
     void bandReadout(Scene& scene, const Layout& layout) const;
+    [[nodiscard]] PaneRect bandRectangle(const PaneRect& area) const;
     /// `text` cut to `width` in `role`'s face, with an ellipsis at its end
     /// or, `middle`, in its middle -- as Qt elides a Text.
     /// `elided`, cut in the middle, keeping a trailing ` [units]` whole while
@@ -1446,7 +1474,6 @@ private:
     double width_ = 640.0;
     double height_ = 400.0;
     double pixelRatio_ = 1.0;
-
     // What a gesture in progress is doing.
     enum class Drag
     {
@@ -1462,6 +1489,9 @@ private:
     bool moved_ = false;
     /// Whether a right press has gone far enough to be a band.
     bool banding_ = false;
+    /// Which pane directions the band in progress will zoom. The wheel's
+    /// choice, from the modifiers of the latest move.
+    ZoomAxes bandAxes_ = ZoomAxes::Both;
     /// Whether the band selects rather than zooms, and adds to what is
     /// selected rather than replacing it.
     bool selecting_ = false;

@@ -2022,8 +2022,9 @@ impl Figure {
     }
 
     /// `angle_delta` in eighths of a degree: 120 is one notch. Shift zooms
-    /// across the pane, Control up it; Alt and Control scale the line under
-    /// the pointer.
+    /// across the pane, Control up it; the setting `zoomModifiers` `keycaps`
+    /// reads the axes off the keycaps, so Shift zooms data y and Control
+    /// data x. Alt and Control scale the line under the pointer.
     pub fn wheel(&mut self, x: f64, y: f64, angle_delta: f64, modifiers: Modifiers) -> Result<()> {
         // SAFETY: plain arguments.
         check(unsafe { sys::plotcore_wheel(self.raw(), x, y, angle_delta, modifiers.0) })
