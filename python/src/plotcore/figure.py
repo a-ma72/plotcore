@@ -893,8 +893,9 @@ class Figure:
     def wheel(self, x: float, y: float, angle_delta: float,
               modifiers: Modifiers = Modifiers.NONE) -> None:
         """`angle_delta` in eighths of a degree: 120 is one notch. Shift zooms
-        across the pane, Control up it; Alt and Control scale the line under
-        the pointer."""
+        across the pane, Control up it; the setting `zoomModifiers` `keycaps`
+        reads the axes off the keycaps, so Shift zooms data y and Control
+        data x. Alt and Control scale the line under the pointer."""
         _check(_lib.plotcore_wheel(self._handle, float(x), float(y), float(angle_delta),
                                    int(modifiers)))
 

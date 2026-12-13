@@ -715,6 +715,7 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           legendCorner ("top-left" "top-right" "bottom-left" "bottom-right")
  *           drawing ("stroke" "bars" "adaptive")
  *           wheelZoom ("always" "control" "never")
+ *           zoomModifiers ("viewer" "keycaps")
  *           frame ("full" "bare")
  *           bandButton ("right" "left") doubleClick ("fit" "empty")
  *           selectionStyle ("dim" "mark")

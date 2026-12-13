@@ -477,6 +477,13 @@ impl DemoApp {
         toggle(ui, figure, "viewGestures", "the pointer pans, zooms and fits");
         let wheels: Vec<String> = ["always", "control", "never"].map(str::to_owned).into();
         choice(ui, figure, "wheelZoom", "the wheel zooms", &wheels);
+        choice(
+            ui,
+            figure,
+            "zoomModifiers",
+            "zoom keys",
+            &["viewer".to_owned(), "keycaps".to_owned()],
+        );
         toggle(ui, figure, "pointClicks", "a click selects the point under it");
         choice(ui, figure, "bandButton", "Shift-band button", &["right".into(), "left".into()]);
         choice(ui, figure, "doubleClick", "a double click", &["fit".into(), "empty".into()]);
@@ -1617,6 +1624,16 @@ mod self_test {
         let figure = &mut walk.app.view.figure;
         figure.reset_view().unwrap();
         figure.set_text("wheelZoom", "always").unwrap();
+        figure.set_text("zoomModifiers", "keycaps").unwrap();
+        let keyed = walk.wheel(middle, 2.0, Modifiers::SHIFT);
+        walk.check(
+            keyed.view[..2] == opened.view[..2]
+                && keyed.view[3] - keyed.view[2] < opened.view[3] - opened.view[2],
+            "keycaps: Shift zooms y alone",
+        );
+        let figure = &mut walk.app.view.figure;
+        figure.set_text("zoomModifiers", "viewer").unwrap();
+        figure.reset_view().unwrap();
         figure.set_bool("viewGestures", false).unwrap();
         walk.wheel(middle, 3.0, Modifiers::NONE);
         walk.drag(middle, middle + Vec2::new(80.0, 0.0), PointerButton::Primary, Modifiers::NONE);

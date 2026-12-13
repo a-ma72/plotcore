@@ -1159,6 +1159,22 @@ bool wheelZoomOf(const std::string& name, WheelZoom& out)
     return false;
 }
 
+const char* zoomModifiersName(ZoomModifiers mode)
+{
+    return mode == ZoomModifiers::Keycaps ? "keycaps" : "viewer";
+}
+
+bool zoomModifiersOf(const std::string& name, ZoomModifiers& out)
+{
+    for (const ZoomModifiers mode : {ZoomModifiers::Viewer, ZoomModifiers::Keycaps}) {
+        if (name == zoomModifiersName(mode)) {
+            out = mode;
+            return true;
+        }
+    }
+    return false;
+}
+
 const char* dashName(Dash dash)
 {
     switch (dash) {
@@ -2239,8 +2255,9 @@ Scene Figure::compose(const SceneRequest& request)
         const bool marks =
             own.markers.value_or(settings_.markers) && !line.summarised && !result.decimated;
         LineBars bars;
-        const bool barred = settings_.drawing != LineDrawing::Stroke && want.bars &&
-                            barsOf(index, line, view, !request.picture, bars);
+        const bool barred = (settings_.drawing == LineDrawing::Bars ||
+                             settings_.drawing == LineDrawing::Adaptive) &&
+                            want.bars && barsOf(index, line, view, !request.picture, bars);
         const bool adaptive = barred && settings_.drawing == LineDrawing::Adaptive;
         const double ratio = std::max(view.pixelRatio, 1.0);
         // A marker marks a sample, whichever form the sample is drawn in, so
@@ -3288,13 +3305,10 @@ Scene Figure::compose(const SceneRequest& request)
         // The band is clamped to the pane rather than merely clipped, because
         // its corners are what the numbers are read out of as well as what the
         // rectangle is drawn from: the band, the numbers beside it and the
-        // window they get on release are one statement about one pair of
-        // points.
-        const double left = std::clamp(std::min(pressed_.x(), last_.x()), a.x, a.x + a.width);
-        const double right = std::clamp(std::max(pressed_.x(), last_.x()), a.x, a.x + a.width);
-        const double topY = std::clamp(std::min(pressed_.y(), last_.y()), a.y, a.y + a.height);
-        const double bottomY = std::clamp(std::max(pressed_.y(), last_.y()), a.y, a.y + a.height);
-        scene.band = PaneRect{left, topY, right - left, bottomY - topY};
+        // window they get on release are one statement. A modifier takes one
+        // direction, and that statement is then the pane's whole extent the
+        // other way: the numbers name the edges the zoom will keep.
+        scene.band = bandRectangle(a);
         scene.over.push_back(boxed(*scene.band, chrome.bandFill, chrome.bandEdge, s.accentWidth,
                                    Mark::Layer::Overlay, 0.0, true));
         if (settings_.bandReadout) {
@@ -3352,6 +3366,28 @@ Scene Figure::compose(const SceneRequest& request)
         }
     }
     return scene;
+}
+
+PaneRect Figure::bandRectangle(const PaneRect& area) const
+{
+    const double left = std::clamp(std::min(pressed_.x(), last_.x()), area.x, area.x + area.width);
+    const double right = std::clamp(std::max(pressed_.x(), last_.x()), area.x, area.x + area.width);
+    const double top = std::clamp(std::min(pressed_.y(), last_.y()), area.y, area.y + area.height);
+    const double bottom =
+        std::clamp(std::max(pressed_.y(), last_.y()), area.y, area.y + area.height);
+    // The strip runs along the data axis the keys named. Upright, x is the
+    // full height and y the full width; flipped, those two trade places, so
+    // the rectangle and the window stay one statement.
+    const bool xAcross = !settings_.flipped;
+    if (bandAxes_ == ZoomAxes::X) {
+        return xAcross ? PaneRect{left, area.y, right - left, area.height}
+                       : PaneRect{area.x, top, area.width, bottom - top};
+    }
+    if (bandAxes_ == ZoomAxes::Y) {
+        return xAcross ? PaneRect{area.x, top, area.width, bottom - top}
+                       : PaneRect{left, area.y, right - left, area.height};
+    }
+    return {left, top, right - left, bottom - top};
 }
 
 void Figure::bandReadout(Scene& scene, const Layout& lay) const
@@ -3425,10 +3461,16 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
     const std::string xSpan = increment + xNumber(std::abs(endValueX - startValueX));
     const std::string ySpan =
         lay.common ? increment + yNumber(std::abs(endValueY - startValueY)) : std::string();
-    // The band's width is a length of whichever axis runs across the pane,
-    // which on a flipped one is y.
-    const std::string widthText = settings_.flipped ? ySpan : xSpan;
-    const std::string heightText = settings_.flipped ? xSpan : ySpan;
+    // The band's width is a length of whichever data axis runs across the
+    // pane, which on a flipped one is y. A data axis the keys did not take
+    // spans the full pane on screen; its delta is the current view extent,
+    // not a chosen interval, and is left out.
+    const ZoomAxes acrossAxis = settings_.flipped ? ZoomAxes::Y : ZoomAxes::X;
+    const ZoomAxes upAxis = settings_.flipped ? ZoomAxes::X : ZoomAxes::Y;
+    const std::string widthText =
+        bandAxes_ != upAxis ? (settings_.flipped ? ySpan : xSpan) : std::string{};
+    const std::string heightText =
+        bandAxes_ != acrossAxis ? (settings_.flipped ? xSpan : ySpan) : std::string{};
 
     // The air between a number and whatever it is kept off: one distance for
     // the band, the pane's edge and another number, because they are one rule.
@@ -3542,10 +3584,20 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
                    PaneRect{bandRect.x + bandRect.width + gap, midY - heightSize.height / 2.0,
                             heightSize.width, heightSize.height}});
     }
+    // Each delta is placed at most once: the first side that is inside the
+    // pane and clear of both corners. Two labels for the same span read as
+    // one label shown twice.
+    bool placedWidth = false;
+    bool placedHeight = false;
     for (const Placed& candidate : candidates) {
+        const bool isWidth = candidate.label.key.starts_with("width");
+        if ((isWidth && placedWidth) || (!isWidth && placedHeight)) {
+            continue;
+        }
         if (inside(candidate.box) && clears(candidate.box, startBox) &&
             clears(candidate.box, endBox)) {
             placed.push_back(candidate);
+            (isWidth ? placedWidth : placedHeight) = true;
         }
     }
 
@@ -3946,11 +3998,16 @@ void Figure::wheel(double px, double py, double angleDelta, Modifiers modifiers)
     // does (PlotSurface.pushZoomFocus), so that whatever is read for it is read
     // towards the pointer.
     // Under WheelZoom::Control, Control is what lets the wheel in, and it is
-    // read no further: Control is both axes and Shift with it is x.
-    const ZoomAxes axes = settings_.wheelZoom == WheelZoom::Control
-                              ? (modifiers.shift ? ZoomAxes::X : ZoomAxes::Both)
-                              : zoomAxesFor(modifiers.shift, modifiers.control);
-    if (const std::optional<GestureFocus> focus = camera_.zoomAt(px, py, factor, axes)) {
+    // read no further: Control is both axes, and Shift with it is one axis --
+    // across the pane in the viewer's reading, data y when zoomModifiers is
+    // keycaps.
+    const bool keycaps = settings_.zoomModifiers == ZoomModifiers::Keycaps;
+    const ZoomAxes axes =
+        settings_.wheelZoom == WheelZoom::Control
+            ? (modifiers.shift ? (keycaps ? ZoomAxes::Y : ZoomAxes::X) : ZoomAxes::Both)
+            : zoomAxesFor(modifiers.shift, modifiers.control, keycaps);
+    if (const std::optional<GestureFocus> focus =
+            camera_.zoomAt(px, py, factor, axes, !keycaps)) {
         source().focus(*focus);
     }
 }
@@ -3999,7 +4056,14 @@ void Figure::press(double px, double py, Button button, Modifiers modifiers)
     // drawn with the button bandButton names.
     const Button selectsWith =
         settings_.bandButton == BandButton::Left ? Button::Left : Button::Right;
-    if (button == selectsWith && modifiers.shift && settings_.pointGestures && anySelectable()) {
+    // keycaps: Shift and Control name the axes of a right-drag zoom, the same
+    // keys the wheel uses, so that drag is a band and not a selection. A point
+    // is chosen with the left button. The viewer's reading keeps Shift and the
+    // band button as a selection while there is a scatter to select from.
+    const bool axisZoom =
+        settings_.zoomModifiers == ZoomModifiers::Keycaps && button == Button::Right;
+    if (!axisZoom && button == selectsWith && modifiers.shift && settings_.pointGestures &&
+        anySelectable()) {
         drag_ = Drag::Band;
         bandWith_ = button;
         selecting_ = true;
@@ -4021,7 +4085,7 @@ void Figure::press(double px, double py, Button button, Modifiers modifiers)
     drag_ = Drag::Pan;
 }
 
-void Figure::move(double px, double py, Modifiers)
+void Figure::move(double px, double py, Modifiers modifiers)
 {
     const Point at(px, py);
     if (drag_ != Drag::None) {
@@ -4040,6 +4104,15 @@ void Figure::move(double px, double py, Modifiers)
     banding_ =
         banding_ || (drag_ == Drag::Band && (std::abs(px - pressed_.x()) > style_.dragDistance ||
                                              std::abs(py - pressed_.y()) > style_.dragDistance));
+    if (drag_ == Drag::Band) {
+        // A selection is the rectangle drawn. A zoom band is that rectangle
+        // too, unless keycaps, where the keys name one data axis and the band
+        // is the strip along it.
+        const bool keycaps = settings_.zoomModifiers == ZoomModifiers::Keycaps;
+        bandAxes_ = keycaps && !selecting_
+                        ? zoomAxesFor(modifiers.shift, modifiers.control, true)
+                        : ZoomAxes::Both;
+    }
     if (drag_ == Drag::Pan && settings_.viewGestures) {
         camera_.panBy(dx, dy);
         // A drag has nowhere it is heading (PlotSurface.panBy).
@@ -4079,8 +4152,14 @@ void Figure::release(double px, double py, Button button, Modifiers modifiers)
         banding_ = false;
         // A stated region is a reader who has already said where they are
         // going, so it is said to the lines too (PlotSurface.zoomToRegion).
+        // The viewer's band takes both axes. keycaps uses the keys the wheel
+        // uses, and they name data axes.
+        const bool keycaps = settings_.zoomModifiers == ZoomModifiers::Keycaps;
+        const ZoomAxes axes = keycaps ? zoomAxesFor(modifiers.shift, modifiers.control, true)
+                                      : ZoomAxes::Both;
         std::optional<GestureFocus> focus;
-        if (camera_.zoomToRegion(pressed_.x(), pressed_.y(), px, py, &focus) && focus.has_value()) {
+        if (camera_.zoomToRegion(pressed_.x(), pressed_.y(), px, py, axes, &focus) &&
+            focus.has_value()) {
             source().focus(*focus);
         }
         return;
@@ -4222,6 +4301,7 @@ std::string Figure::state(bool withLines) const
         .set("lineGestures", Value::of(settings_.lineGestures))
         .set("drawing", Value::of(std::string(drawingName(settings_.drawing))))
         .set("wheelZoom", Value::of(std::string(wheelZoomName(settings_.wheelZoom))))
+        .set("zoomModifiers", Value::of(std::string(zoomModifiersName(settings_.zoomModifiers))))
         .set("frame", Value::of(std::string(frameName(settings_.frame))))
         .set("xAxis", Value::of(settings_.xAxis))
         .set("yAxis", Value::of(settings_.yAxis))
@@ -4293,6 +4373,8 @@ bool Figure::restore(const std::string& text)
     next.lineGestures = root.boolOr("lineGestures", next.lineGestures);
     (void)drawingOf(root.textOr("drawing", drawingName(next.drawing)), next.drawing);
     (void)wheelZoomOf(root.textOr("wheelZoom", wheelZoomName(next.wheelZoom)), next.wheelZoom);
+    (void)zoomModifiersOf(root.textOr("zoomModifiers", zoomModifiersName(next.zoomModifiers)),
+                          next.zoomModifiers);
     (void)frameOf(root.textOr("frame", frameName(next.frame)), next.frame);
     next.xAxis = root.boolOr("xAxis", next.xAxis);
     next.yAxis = root.boolOr("yAxis", next.yAxis);

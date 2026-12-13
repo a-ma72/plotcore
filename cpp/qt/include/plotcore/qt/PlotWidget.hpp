@@ -73,8 +73,12 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -83,12 +87,16 @@ protected:
     void changeEvent(QEvent* event) override;
 
 private:
+    // Re-send a move with the current modifiers when a modifier key changes
+    // during a drag, so the band switches between X/Y/both without moving.
+    void followModifiers();
     void applyMeasure();
     void drawText(QPainter& painter, const TextItem& text) const;
     void paintMark(QPainter& painter, const Mark& mark, const QRectF& area) const;
     void announceSelection();
 
     Figure figure_;
+    bool tookFocus_ = false;
     Scene scene_;
     std::array<QFont, 6> fonts_;
     std::array<bool, 6> fontSet_{};

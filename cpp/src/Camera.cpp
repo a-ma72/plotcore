@@ -20,19 +20,25 @@
 
 namespace plotcore {
 
-// Which axes a wheel event with these modifiers zooms.
+// Which axes a wheel or a band with these modifiers takes.
 //
-// Shift alone is x, Ctrl alone is y, and everything else -- neither, both,
-// or one of them with a third key held -- is both. Both is the default
-// rather than nothing, because a modifier this file does not know about is
-// a modifier some window manager put there and not an instruction.
-ZoomAxes zoomAxesFor(bool shift, bool control)
+// Shift alone is x and Control alone is y, unless `shiftIsY`, and
+// everything else -- neither, both, or one of them with a third key held
+// -- is both. Both is the default rather than nothing, because a modifier
+// this file does not know about is a modifier some window manager put
+// there and not an instruction.
+//
+// Without `shiftIsY` the names are the pane's directions: x across it, y
+// up it, and zoomAt swaps them when the pane is flipped so that Shift
+// stays across the screen. With `shiftIsY` they are the data axes, and a
+// flipped pane does not rename them.
+ZoomAxes zoomAxesFor(bool shift, bool control, bool shiftIsY)
 {
     if (shift && !control) {
-        return ZoomAxes::X;
+        return shiftIsY ? ZoomAxes::Y : ZoomAxes::X;
     }
     if (control && !shift) {
-        return ZoomAxes::Y;
+        return shiftIsY ? ZoomAxes::X : ZoomAxes::Y;
     }
     return ZoomAxes::Both;
 }
@@ -372,22 +378,24 @@ void Camera::reset()
     y.view = {};
 }
 
-// Zoom about (px, py) by `factor`, on the axes `axes` names: "x", "y" or
-// "both" -- the *pane's* x and y, across it and up it, so that Shift
-// stretches what runs across the pane whichever way round it is drawn.
+// Zoom about (px, py) by `factor`, on the axes `axes` names.
 //
 // One axis at a time is what the modifiers ask for, and it is not a
 // convenience. A plot of a long trace is read by stretching time without
 // changing what an amplitude is worth, and a plot of a narrow band is read
 // the other way round; a zoom that always takes both makes either of those
-// a zoom followed by a correcting pan, done by eye. Shift for x and Ctrl
-// for y, which is the pair every other plot in the field uses.
+// a zoom followed by a correcting pan, done by eye. Shift for the pane's x
+// and Control for its y is the pair every other plot in the field uses;
+// keycaps reads the axes off the keycaps instead -- the arrow on Shift is y,
+// the wider Control below it x -- so Shift names data y and Control data x.
 //
 // y grows downward on screen and upward on the axis.
 //
-// Which data axis runs which way. On a flipped pane x runs up it, so
-// the pointer's height is where it is along x, and a request for the
-// pane's x is a request for data y.
+// Which data axis runs which way. On a flipped pane x runs up it, so the
+// pointer's height is where it is along x. With `screenAxes` the names are
+// the pane's, and a request for its x is a request for data y once the pane
+// is flipped. Without it the names are already the data axes, and the pane
+// being flipped does not rename them.
 //
 // Where the pointer is, in the x the axis prints, before the zoom
 // moves anything -- which is the value zoomedAxis() is about to
@@ -407,7 +415,8 @@ void Camera::reset()
 // halfway across the pane is the geometric mean of its ends and
 // not the arithmetic one, and a focus taken the other way would
 // send the read towards a place the pointer is nowhere near.
-std::optional<GestureFocus> Camera::zoomAt(double px, double py, double factor, ZoomAxes axes)
+std::optional<GestureFocus> Camera::zoomAt(double px, double py, double factor, ZoomAxes axes,
+                                             bool screenAxes)
 {
     if (area.width <= 0.0 || area.height <= 0.0) {
         return std::nullopt;
@@ -417,7 +426,7 @@ std::optional<GestureFocus> Camera::zoomAt(double px, double py, double factor, 
     const double fx = flipped ? up : across;
     const double fy = flipped ? across : up;
     ZoomAxes which = axes;
-    if (flipped) {
+    if (screenAxes && flipped) {
         which = axes == ZoomAxes::X ? ZoomAxes::Y : axes == ZoomAxes::Y ? ZoomAxes::X : axes;
     }
     std::optional<GestureFocus> focus;
@@ -541,11 +550,14 @@ double Camera::dataYAt(double py, double px) const
 // already said where they are going. Then the window moves, and the
 // bindings under it push the range.
 //
-// A band under a few pixels in either direction is a slip rather than a
-// request: a two-pixel-tall window is a magnification of several hundred
-// on an axis the reader never meant to touch, and the way out of it would
-// be a reset. Refused whole rather than clamped to one axis, because
-// which axis was meant is not something this can know.
+// A band under a few pixels on a side it is about to take is a slip rather
+// than a request: a two-pixel-tall window is a magnification of several
+// hundred on an axis the reader never meant to touch, and the way out of
+// it would be a reset. Refused whole. Which data axes are taken is the
+// caller's: y, x, or both. The side checked is the one that data axis runs along,
+// which on a flipped pane is the other direction of the screen. A side
+// that is not taken is the whole pane, so its length is not a slip and its
+// window is left where it was.
 //
 // The band's top edge is the axis's larger value -- see dataYAt -- and
 // its right edge too; on a flipped pane those are x's and y's the
@@ -557,7 +569,7 @@ double Camera::dataYAt(double py, double px) const
 // wide on a pane of six is six times in however many units that
 // decade holds. Taken the linear way, a band over the first decades of
 // a wide axis sent the read to the far end of it.
-bool Camera::zoomToRegion(double px0, double py0, double px1, double py1,
+bool Camera::zoomToRegion(double px0, double py0, double px1, double py1, ZoomAxes axes,
                           std::optional<GestureFocus>* focus)
 {
     if (area.width <= 0.0 || area.height <= 0.0) {
@@ -567,21 +579,40 @@ bool Camera::zoomToRegion(double px0, double py0, double px1, double py1,
     const double right = std::max(px0, px1);
     const double top = std::min(py0, py1);
     const double bottom = std::max(py0, py1);
-    if (right - left < minimumBand || bottom - top < minimumBand) {
+    const bool takeX = axes != ZoomAxes::Y;
+    const bool takeY = axes != ZoomAxes::X;
+    // The screen direction of each data axis. Upright, x runs across and y
+    // up; flipped, those two trade places, and the slip is measured on the
+    // side the taken axis actually occupies.
+    const bool checkAcross = (takeX && !flipped) || (takeY && flipped);
+    const bool checkUp = (takeX && flipped) || (takeY && !flipped);
+    if ((checkAcross && right - left < minimumBand) || (checkUp && bottom - top < minimumBand)) {
         return false;
     }
+    const ZoomAxes which = axes;
     const double x0 = dataXAt(left, bottom);
     const double x1 = dataXAt(right, top);
     const double y0 = dataYAt(bottom, left);
     const double y1 = dataYAt(top, right);
-    const double span = axisPosition(viewMaxX(), x.logarithmic, x.base) -
-                        axisPosition(viewMinX(), x.logarithmic, x.base);
-    const double band =
-        axisPosition(x1, x.logarithmic, x.base) - axisPosition(x0, x.logarithmic, x.base);
-    if (focus != nullptr && span > 0.0 && band > 0.0) {
-        *focus = GestureFocus{valueAlong(x0, x1, 0.5, x.logarithmic, x.base), span / band};
+    if (which != ZoomAxes::Y) {
+        const double span = axisPosition(viewMaxX(), x.logarithmic, x.base) -
+                            axisPosition(viewMinX(), x.logarithmic, x.base);
+        const double band =
+            axisPosition(x1, x.logarithmic, x.base) - axisPosition(x0, x.logarithmic, x.base);
+        if (focus != nullptr && span > 0.0 && band > 0.0) {
+            *focus = GestureFocus{valueAlong(x0, x1, 0.5, x.logarithmic, x.base), span / band};
+        }
+        const Span want = positiveSpan(std::min(x0, x1), std::max(x0, x1), x.bounds.low,
+                                       x.bounds.high, x.logarithmic);
+        x.view = viewedAxis(x.bounds.low, x.bounds.high, want.low, want.high, x.logarithmic, x.base,
+                            x.minimumSpan, maxZoom, panKeep);
     }
-    setViewRange(x0, x1, y0, y1);
+    if (which != ZoomAxes::X) {
+        const Span want = positiveSpan(std::min(y0, y1), std::max(y0, y1), y.bounds.low,
+                                       y.bounds.high, y.logarithmic);
+        y.view = viewedAxis(y.bounds.low, y.bounds.high, want.low, want.high, y.logarithmic, y.base,
+                            y.minimumSpan, maxZoom, panKeep);
+    }
     return true;
 }
 

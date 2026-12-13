@@ -585,19 +585,46 @@ TEST_CASE("the wheel holds the value under the pointer and a double click puts i
     REQUIRE(figure.camera().dataXAt(px, py) == Approx(x));
     REQUIRE(figure.camera().dataYAt(py, px) == Approx(y));
 
-    SECTION("Shift zooms x alone, Control y alone")
+    SECTION("Shift zooms across alone, Control up alone")
     {
         figure.resetView();
         (void)figure.scene();
         figure.wheel(px, py, 120.0, Modifiers{true, false, false});
         Scene shifted = figure.scene();
         REQUIRE(shifted.y.low == before.y.low);
+        REQUIRE(shifted.y.high == before.y.high);
         REQUIRE(shifted.x.high - shifted.x.low < before.x.high - before.x.low);
         figure.resetView();
         figure.wheel(px, py, 120.0, Modifiers{false, true, false});
         shifted = figure.scene();
         REQUIRE(shifted.x.low == before.x.low);
+        REQUIRE(shifted.x.high == before.x.high);
         REQUIRE(shifted.y.high - shifted.y.low < before.y.high - before.y.low);
+    }
+    SECTION("keycaps read the axes off the keycaps")
+    {
+        FigureSettings settings = figure.settings();
+        settings.zoomModifiers = ZoomModifiers::Keycaps;
+        figure.setSettings(settings);
+        figure.resetView();
+        (void)figure.scene();
+        figure.wheel(px, py, 120.0, Modifiers{true, false, false});
+        Scene shifted = figure.scene();
+        REQUIRE(shifted.x.low == before.x.low);
+        REQUIRE(shifted.x.high == before.x.high);
+        REQUIRE(shifted.y.high - shifted.y.low < before.y.high - before.y.low);
+        figure.resetView();
+        figure.wheel(px, py, 120.0, Modifiers{false, true, false});
+        shifted = figure.scene();
+        REQUIRE(shifted.y.low == before.y.low);
+        REQUIRE(shifted.y.high == before.y.high);
+        REQUIRE(shifted.x.high - shifted.x.low < before.x.high - before.x.low);
+        const std::string saved = figure.state();
+        REQUIRE(saved.find("\"zoomModifiers\":\"keycaps\"") != std::string::npos);
+        settings.zoomModifiers = ZoomModifiers::Viewer;
+        figure.setSettings(settings);
+        REQUIRE(figure.restore(saved));
+        REQUIRE(figure.settings().zoomModifiers == ZoomModifiers::Keycaps);
     }
     SECTION("a double click is the whole of it again")
     {
@@ -657,6 +684,90 @@ TEST_CASE("a right drag zooms to the band it drew, and a slip is not a band", "[
     figure.press(x0, y0, Button::Right, {});
     figure.release(x0 + 3.0, y0 + 3.0, Button::Right, {});
     REQUIRE(figure.scene().x.low == after.x.low);
+}
+
+TEST_CASE("Shift and a right drag zoom y alone, and Control zooms x alone", "[figure]")
+{
+    Figure figure = figureOf({walk(50000)});
+    FigureSettings modifiers = figure.settings();
+    modifiers.zoomModifiers = ZoomModifiers::Keycaps;
+    figure.setSettings(modifiers);
+    const Scene before = figure.scene();
+    const PaneRect a = before.area;
+    const double x0 = a.x + 0.2 * a.width;
+    const double x1 = a.x + 0.55 * a.width;
+    const double y0 = a.y + 0.2 * a.height;
+    const double y1 = a.y + 0.6 * a.height;
+
+    Modifiers shift;
+    shift.shift = true;
+    figure.press(x0, y0, Button::Right, shift);
+    figure.move(x1, y1, shift);
+    const Scene yDrawing = figure.scene();
+    REQUIRE(yDrawing.band.has_value());
+    REQUIRE(yDrawing.band->x == Approx(a.x));
+    REQUIRE(yDrawing.band->width == Approx(a.width));
+    figure.release(x1, y1, Button::Right, shift);
+    const Scene yZoomed = figure.scene();
+    REQUIRE(yZoomed.x.low == before.x.low);
+    REQUIRE(yZoomed.x.high == before.x.high);
+    REQUIRE(yZoomed.y.high - yZoomed.y.low < before.y.high - before.y.low);
+
+    figure.resetView();
+    Modifiers control;
+    control.control = true;
+    figure.press(x0, y0, Button::Right, control);
+    figure.move(x1, y1, control);
+    const Scene xDrawing = figure.scene();
+    REQUIRE(xDrawing.band.has_value());
+    REQUIRE(xDrawing.band->y == Approx(a.y));
+    REQUIRE(xDrawing.band->height == Approx(a.height));
+    figure.release(x1, y1, Button::Right, control);
+    const Scene xZoomed = figure.scene();
+    REQUIRE(xZoomed.y.low == before.y.low);
+    REQUIRE(xZoomed.y.high == before.y.high);
+    REQUIRE(xZoomed.x.high - xZoomed.x.low < before.x.high - before.x.low);
+
+    // Both keys take both axes.
+    figure.resetView();
+    Modifiers both = shift;
+    both.control = true;
+    figure.press(x0, y0, Button::Right, both);
+    figure.release(x1, y1, Button::Right, both);
+    const Scene bothZoomed = figure.scene();
+    REQUIRE(bothZoomed.x.high - bothZoomed.x.low < before.x.high - before.x.low);
+    REQUIRE(bothZoomed.y.high - bothZoomed.y.low < before.y.high - before.y.low);
+
+    // A left drag still pans, and does not zoom.
+    figure.resetView();
+    const Scene home = figure.scene();
+    figure.press(a.x + 100.0, a.y + 100.0, Button::Left, {});
+    figure.move(a.x + 160.0, a.y + 100.0, {});
+    figure.release(a.x + 160.0, a.y + 100.0, Button::Left, {});
+    const Scene panned = figure.scene();
+    REQUIRE(panned.x.low < home.x.low);
+    REQUIRE(panned.y.low == Approx(home.y.low));
+    REQUIRE(panned.y.high == Approx(home.y.high));
+
+    // Flipped, Shift is still data y, and the band lies along y, which now
+    // runs across the pane.
+    figure.resetView();
+    FigureSettings settings = figure.settings();
+    settings.flipped = true;
+    figure.setSettings(settings);
+    const Scene flipped = figure.scene();
+    const PaneRect& f = flipped.area;
+    figure.press(f.x + 0.2 * f.width, f.y + 0.25 * f.height, Button::Right, shift);
+    figure.move(f.x + 0.7 * f.width, f.y + 0.6 * f.height, shift);
+    const Scene flippedBand = figure.scene();
+    REQUIRE(flippedBand.band.has_value());
+    REQUIRE(flippedBand.band->y == Approx(f.y));
+    REQUIRE(flippedBand.band->height == Approx(f.height));
+    figure.release(f.x + 0.7 * f.width, f.y + 0.6 * f.height, Button::Right, shift);
+    const Scene flippedZoom = figure.scene();
+    REQUIRE(flippedZoom.x.low == flipped.x.low);
+    REQUIRE(flippedZoom.x.high == flipped.x.high);
+    REQUIRE(flippedZoom.y.high - flippedZoom.y.low < flipped.y.high - flipped.y.low);
 }
 
 TEST_CASE("a scaled line keeps the sample under the pointer through a wheel, a pan and a band",
@@ -1220,7 +1331,8 @@ TEST_CASE("a zoom tells the lines where it is heading, and a pan takes it back",
     REQUIRE(source.focused.back().x == Approx(under));
     REQUIRE(source.focused.back().factor > 1.0);
 
-    // y alone moves no x and is heading nowhere along it.
+    // y alone moves no x and is heading nowhere along it. Control is up
+    // the pane, which is y.
     figure.wheel(px, py, 240.0, Modifiers{false, true, false});
     REQUIRE(source.focused.size() == 1);
 
@@ -1537,22 +1649,21 @@ TEST_CASE("a band being drawn writes its corners and its lengths, clear of every
     const auto yNumber = [&](double v) { return figure.yNumber(v); };
     REQUIRE(figure.xNumber(1234.5) == axisLabel(1234.5, scene.x.low, scene.x.high, false));
     const auto labels = labelsOf(scene);
-    REQUIRE(labels.size() == 6);
+    REQUIRE(labels.size() == 4);
     // Both corners, as the axes read them, through the mapping the zoom
     // resolves the band with.
     REQUIRE(labels.at("start").text == xNumber(camera.dataXAt(from.x(), from.y())) + ", " +
                                            yNumber(camera.dataYAt(from.y(), from.x())));
     REQUIRE(labels.at("end").text == xNumber(camera.dataXAt(to.x(), to.y())) + ", " +
                                          yNumber(camera.dataYAt(to.y(), to.x())));
-    // ...the lengths on both x lines and both y lines, the side ones turned
-    // opposite ways and standing on end.
-    REQUIRE(labels.at("widthAbove").text == labels.at("widthBelow").text);
-    REQUIRE(labels.at("heightLeft").text == labels.at("heightRight").text);
+    // Each delta is shown once: the first side that fits (above for width,
+    // left for height). Two labels for the same span would read as one shown twice.
+    REQUIRE(labels.count("widthBelow") == 0);
+    REQUIRE(labels.count("heightRight") == 0);
     REQUIRE(labels.at("widthAbove").text ==
             "\xE2\x88\x86" + xNumber(std::abs(camera.dataXAt(to.x(), to.y()) -
                                               camera.dataXAt(from.x(), from.y()))));
     REQUIRE(labels.at("heightLeft").turn == -90.0);
-    REQUIRE(labels.at("heightRight").turn == 90.0);
     REQUIRE(labels.at("widthAbove").turn == 0.0);
     REQUIRE(labels.at("heightLeft").box.height > labels.at("heightLeft").box.width);
     requireClear(scene, to, true);
@@ -1562,7 +1673,7 @@ TEST_CASE("a band being drawn writes its corners and its lengths, clear of every
     REQUIRE(figure.scene().bandLabels.empty());
 
     // A band too narrow for its width does not get one, and still has its
-    // height on both sides.
+    // height on the first fitting side.
     figure.resetView();
     const double middle = std::round(a.x + a.width * 0.5);
     figure.press(middle, std::round(a.y + a.height * 0.2), Button::Right, {});
@@ -1572,8 +1683,7 @@ TEST_CASE("a band being drawn writes its corners and its lengths, clear of every
     REQUIRE(narrow.count("end") == 1);
     REQUIRE(narrow.count("widthAbove") == 0);
     REQUIRE(narrow.count("widthBelow") == 0);
-    REQUIRE(narrow.count("heightLeft") == 1);
-    REQUIRE(narrow.count("heightRight") == 1);
+    REQUIRE(narrow.count("heightLeft") + narrow.count("heightRight") == 1);
     requireClear(figure.scene(), Point(middle + 4.0, std::round(a.y + a.height * 0.8)), true);
     figure.release(middle + 4.0, std::round(a.y + a.height * 0.8), Button::Right, {});
 
@@ -3949,10 +4059,12 @@ TEST_CASE("a double click resets the view and keeps the selection", "[points][fi
     CHECK_FALSE(figure.camera().zoomed());
 }
 
-TEST_CASE("Shift and a right drag select what the band holds, and zoom nothing", "[points][figure]")
+TEST_CASE("Shift and a right drag zoom y alone and select nothing", "[points][figure]")
 {
-    const Cloud c = cloud(20000, 67);
-    Figure figure = scatterOf(c);
+    Figure figure = scatterOf(cloud(500, 67));
+    FigureSettings modifiers = figure.settings();
+    modifiers.zoomModifiers = ZoomModifiers::Keycaps;
+    figure.setSettings(modifiers);
     const Scene scene = figure.scene();
     const PaneRect& a = scene.area;
     Modifiers shift;
@@ -3963,38 +4075,21 @@ TEST_CASE("Shift and a right drag select what the band holds, and zoom nothing",
     const double y1 = a.y + a.height * 0.5;
     figure.press(x0, y0, Button::Right, shift);
     figure.move(x1, y1, shift);
-    CHECK(figure.scene().band.has_value()); // drawn as a band is drawn
+    CHECK(figure.scene().band.has_value());
     figure.release(x1, y1, Button::Right, shift);
-    CHECK_FALSE(figure.camera().zoomed());
-    // By hand: every point inside the band, through the axes as they stood.
-    const double xa = scene.x.low + (x0 - a.x) / a.width * (scene.x.high - scene.x.low);
-    const double xb = scene.x.low + (x1 - a.x) / a.width * (scene.x.high - scene.x.low);
-    const double ya = scene.y.low + (1.0 - (y1 - a.y) / a.height) * (scene.y.high - scene.y.low);
-    const double yb = scene.y.low + (1.0 - (y0 - a.y) / a.height) * (scene.y.high - scene.y.low);
-    std::vector<long long> expected;
-    for (std::size_t i = 0; i < c.x.size(); ++i) {
-        if (c.x[i] >= xa && c.x[i] <= xb && c.y[i] >= ya && c.y[i] <= yb) {
-            expected.push_back(static_cast<long long>(i));
-        }
-    }
-    REQUIRE(expected.size() > 100);
-    const std::vector<long long> chosen = figure.selection(0);
-    // To within the points on the band's very edge, which rounding may put
-    // either side of it.
-    CHECK(std::abs(static_cast<long long>(chosen.size()) -
-                   static_cast<long long>(expected.size())) <= 4);
-    // With Control as well, a second band adds to the first.
-    Modifiers both = shift;
-    both.control = true;
-    figure.press(a.x + a.width * 0.7, a.y + a.height * 0.6, Button::Right, both);
-    figure.move(a.x + a.width * 0.9, a.y + a.height * 0.9, both);
-    figure.release(a.x + a.width * 0.9, a.y + a.height * 0.9, Button::Right, both);
-    CHECK(figure.selectionCount(0) > static_cast<long long>(chosen.size()));
-    // Without Shift a band zooms, as ever.
-    figure.press(x0, y0, Button::Right, {});
-    figure.move(x1, y1, {});
-    figure.release(x1, y1, Button::Right, {});
-    CHECK(figure.camera().zoomed());
+    const Scene zoomed = figure.scene();
+    CHECK(figure.selectionCount(0) == 0);
+    REQUIRE(zoomed.x.low == scene.x.low);
+    REQUIRE(zoomed.x.high == scene.x.high);
+    REQUIRE(zoomed.y.high - zoomed.y.low < scene.y.high - scene.y.low);
+    // A left click still selects the point under it.
+    figure.resetView();
+    const Scene home = figure.scene();
+    REQUIRE_FALSE(home.lines.front().markers.empty());
+    const Point marker = home.lines.front().markers.front();
+    figure.press(marker.x(), marker.y(), Button::Left, {});
+    figure.release(marker.x(), marker.y(), Button::Left, {});
+    CHECK(figure.selectionCount(0) == 1);
 }
 
 TEST_CASE("unselected points go back, and the selected are drawn after them", "[points][figure]")

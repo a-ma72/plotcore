@@ -38,6 +38,29 @@ def test_the_wheel_zooms_about_the_pointer_and_a_double_click_puts_it_back():
     assert figure.scene().view == before.view
 
 
+def test_keycaps_read_the_axes_off_the_keycaps():
+    figure = figure_of(np.cumsum(np.random.default_rng(2).normal(size=20_000)))
+    figure.settings["zoomModifiers"] = "keycaps"
+    before = figure.scene()
+    x, y = middle(before)
+    figure.wheel(x, y, 120, Modifiers.SHIFT)
+    shifted = figure.scene()
+    assert shifted.view[:2] == before.view[:2], "Shift zooms y"
+    figure.reset_view()
+    figure.wheel(x, y, 120, Modifiers.CONTROL)
+    controlled = figure.scene()
+    assert controlled.view[2:] == before.view[2:], "Control zooms x"
+    area = before.area
+    figure.reset_view()
+    x0, y0 = area.x + 0.2 * area.width, area.y + 0.2 * area.height
+    x1, y1 = area.x + 0.6 * area.width, area.y + 0.6 * area.height
+    figure.press(x0, y0, Button.RIGHT, Modifiers.SHIFT)
+    figure.move(x1, y1, Modifiers.SHIFT)
+    band = figure.scene().band
+    assert band is not None
+    assert band.x == pytest.approx(area.x) and band.width == pytest.approx(area.width)
+
+
 def test_a_drag_pans_and_a_right_drag_zooms_to_its_band():
     figure = figure_of(np.arange(1000.0))
     before = figure.scene()
@@ -112,7 +135,7 @@ def test_a_flipped_figure_names_the_pane_s_directions():
     x, y = middle(before)
     figure.wheel(x, y, 120, Modifiers.SHIFT)
     after = figure.scene()
-    assert after.view[:2] == before.view[:2], "Shift is across, which is y"
+    assert after.view[:2] == before.view[:2], "Shift is across the pane, which is y when flipped"
     assert after.view[3] - after.view[2] < before.view[3] - before.view[2]
 
 
