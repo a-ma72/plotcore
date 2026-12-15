@@ -261,10 +261,18 @@ impl PlotView {
         // context, and must not be called while the input holds it.
         let events = ui.input(|i| i.events.clone());
         let local = |p: Pos2| (f64::from(p.x - rect.min.x), f64::from(p.y - rect.min.y));
+        // The events are the window's and not this widget's: one in its
+        // rectangle is for a menu, a window or a dialog where that is over it,
+        // and for nothing where the widget is disabled.
+        let enabled = ui.is_enabled();
+        let layer = ui.layer_id();
+        let on = |p: Pos2| {
+            enabled && rect.contains(p) && ctx.layer_id_at(p).is_none_or(|top| top == layer)
+        };
         for event in events {
             match event {
                 Event::PointerMoved(pos) => {
-                    if self.held.is_some() || rect.contains(pos) {
+                    if self.held.is_some() || on(pos) {
                         let (x, y) = local(pos);
                         let keys = modifiers(ui.input(|i| i.modifiers));
                         let _ = self.figure.move_to(x, y, keys);
@@ -282,7 +290,7 @@ impl PlotView {
                 Event::PointerButton { pos, button: which, pressed, modifiers: keys } => {
                     let Some(which) = button(which) else { continue };
                     let (x, y) = local(pos);
-                    if pressed && rect.contains(pos) && self.held.is_none() {
+                    if pressed && on(pos) && self.held.is_none() {
                         let _ = self.figure.press(x, y, which, modifiers(keys));
                         self.held = Some(which);
                     } else if !pressed && self.held == Some(which) {
@@ -293,7 +301,7 @@ impl PlotView {
                 }
                 Event::MouseWheel { unit, delta, modifiers: keys, .. } => {
                     let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else { continue };
-                    if !rect.contains(pos) || !self.figure.takes_wheel(modifiers(keys)) {
+                    if !on(pos) || !self.figure.takes_wheel(modifiers(keys)) {
                         continue;
                     }
                     // Shift turns a vertical wheel horizontal on some platforms.
@@ -314,7 +322,7 @@ impl PlotView {
         // the event, wherever the pointer is over it. While the figure takes
         // the wheel that is the figure's, and the page under it stays where it
         // is; a wheel the figure leaves (wheelZoom) scrolls the page.
-        let over = ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| rect.contains(p));
+        let over = ui.input(|i| i.pointer.latest_pos()).is_some_and(on);
         if over && self.figure.takes_wheel(modifiers(ui.input(|i| i.modifiers))) {
             ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
         }
@@ -1123,6 +1131,54 @@ mod tests {
         let reading = view.last_scene().unwrap().reading.clone().expect("a reading");
         assert_eq!((reading.x, reading.y), (120.0, values[120]));
         frame(&ctx, &mut view, vec![Event::PointerGone]);
+        assert!(view.last_scene().unwrap().reading.is_none());
+    }
+
+    #[test]
+    fn what_is_over_the_figure_keeps_the_pointer_and_the_wheel_to_itself() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[(0..1000).map(f64::from).collect()]);
+        // A menu over the middle of the figure, as a popup is one.
+        let shown = |view: &mut PlotView, events: Vec<Event>| {
+            let output = ctx.run_ui(input(events), |ui| {
+                view.show(ui);
+                egui::Area::new(egui::Id::unique("menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(Pos2::new(150.0, 100.0))
+                    .show(ui.ctx(), |ui| ui.allocate_space(Vec2::new(100.0, 100.0)));
+            });
+            output.drop_without_applying_deltas();
+        };
+        let wheel = |down: f32| Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, down),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        shown(&mut view, vec![]);
+        shown(&mut view, vec![]);
+        let whole = view.figure.view();
+        let (on_menu, beside) = (Pos2::new(200.0, 150.0), Pos2::new(350.0, 150.0));
+        shown(&mut view, vec![Event::PointerMoved(on_menu)]);
+        assert!(view.last_scene().unwrap().reading.is_none(), "nothing read through it");
+        shown(&mut view, vec![wheel(3.0)]);
+        shown(&mut view, vec![press(on_menu, true)]);
+        shown(&mut view, vec![Event::PointerMoved(beside)]);
+        shown(&mut view, vec![press(beside, false)]);
+        assert_eq!(view.figure.view(), whole);
+        // Beside it the figure is as it always is, and over it again it is left.
+        shown(&mut view, vec![Event::PointerMoved(beside)]);
+        assert!(view.last_scene().unwrap().reading.is_some());
+        shown(&mut view, vec![wheel(3.0)]);
+        assert_ne!(view.figure.view(), whole);
+        shown(&mut view, vec![Event::PointerMoved(on_menu)]);
         assert!(view.last_scene().unwrap().reading.is_none());
     }
 
