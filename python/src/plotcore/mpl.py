@@ -108,7 +108,8 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
     x_log, y_log = settings["xLog"], settings["yLog"]
     x_base, y_base = settings["xLogBase"], settings["yLogBase"]
 
-    ax.set_facecolor(chrome.ground[:3])
+    pane = None if settings["paper"] else settings["paneColour"]
+    ax.set_facecolor((pane or chrome.ground)[:3])
     ax.figure.set_facecolor(chrome.ground[:3])
     for spine in ax.spines.values():
         spine.set_color(chrome.axis_rule[:3])
@@ -155,6 +156,10 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
     for name, axis in (("x", ax.yaxis if flipped else ax.xaxis),
                        ("y", ax.xaxis if flipped else ax.yaxis)):
         named = figure._ticks.get(name)
+        if not named and name == "x" and settings["xClock"] and not x_log:
+            # Written as a clock, at the steps a clock is read in.
+            extent = scene.area.height if flipped else scene.area.width
+            named = tuple(zip(*figure.ticks_between("x", x0, x1, extent)))
         if named:
             axis.set_ticks(named[0], named[1])
             axis.set_minor_locator(NullLocator())

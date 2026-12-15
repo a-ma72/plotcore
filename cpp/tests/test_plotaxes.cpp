@@ -296,3 +296,49 @@ TEST_CASE("only a number above one is a base", "[axes][log]")
     // read under.
     REQUIRE(baseFor("tau", 7.0) == 10.0);
 }
+
+TEST_CASE("an axis of seconds is written as a clock", "[clock]")
+{
+    using plotcore::clockText;
+    CHECK(clockText(5.25, 2) == "05.25");
+    CHECK(clockText(0.0, 0) == "00");
+    CHECK(clockText(65.0, 0) == "01:05");
+    CHECK(clockText(3600.0, 0) == "01:00:00");
+    CHECK(clockText(3725.5, 1) == "01:02:05.5");
+    CHECK(clockText(360000.0, 0) == "100:00:00");
+    // Rounded before it is taken apart: no 60 seconds.
+    CHECK(clockText(59.96, 1) == "01:00.0");
+    CHECK(clockText(3599.999, 2) == "01:00:00.00");
+    CHECK(clockText(-65.5, 1) == "-01:05.5");
+    CHECK(clockText(-0.001, 1) == "00.0");
+    CHECK(clockText(12.5, 6, true) == "12.5");
+    CHECK(clockText(12.0, 6, true) == "12");
+    CHECK(clockText(70.0, 6, true) == "01:10");
+
+    CHECK(plotcore::clockStep(0.8, 8) == Catch::Approx(0.1));
+    CHECK(plotcore::clockStep(100.0, 8) == 15.0);
+    CHECK(plotcore::clockStep(600.0, 8) == 120.0);
+    CHECK(plotcore::clockStep(7200.0, 8) == 900.0);
+    CHECK(plotcore::clockStep(86400.0, 8) == 10800.0);
+    CHECK(plotcore::clockStep(86400.0 * 30, 8) == 86400.0 * 5);
+
+    // Told apart, and not written over one another, whatever the window.
+    for (double span = 1e-5; span < 1e7; span *= 1.7) {
+        for (const double low : {0.0, 12.3, 40000.0}) {
+            for (const double extent : {150.0, 400.0, 1600.0}) {
+                CAPTURE(span, low, extent);
+                const plotcore::TickSet found =
+                    plotcore::clockTicks(low, low + span, extent, false, {});
+                REQUIRE(!found.values.empty());
+                CHECK(found.values.size() <= 11);
+                for (std::size_t i = 1; i < found.texts.size(); ++i) {
+                    CHECK(found.texts[i].text != found.texts[i - 1].text);
+                }
+                if (found.values.size() > 4) {
+                    const double apart = (found.values[1] - found.values[0]) / span * extent;
+                    CHECK(apart > 6.0 * static_cast<double>(found.texts.back().text.size()));
+                }
+            }
+        }
+    }
+}

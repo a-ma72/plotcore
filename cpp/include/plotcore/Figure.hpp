@@ -483,6 +483,28 @@ struct FigureSettings
     /// logarithmic one): none is the faint ink, and a colour with no alpha
     /// leaves it undrawn.
     std::optional<Rgba> colourMissing;
+
+    // --- a host's own ground ----------------------------------------------------
+    /// The ground the figure is on, and the pane's where it is another: the
+    /// chrome's when unset, and the figure's. A host whose figures sit on a
+    /// tile of its own gives the tile's colour, and the pane may be set apart
+    /// from the numbers beside it. The pane's is the first mark under the
+    /// lines. Neither is the paper's, whose ground is the page. Written into a
+    /// view's state only once set.
+    std::optional<Rgba> groundColour;
+    std::optional<Rgba> paneColour;
+    /// Whether a window the host states (setViewRange, setXView) is shown as
+    /// it was stated, as far past the lines and as wide as it was asked for,
+    /// rather than clipped to what a gesture can reach: figures that show one
+    /// window between them have bounds of their own, and each clipped to its
+    /// own they came apart. A gesture is clipped either way. Written into a
+    /// view's state only while on.
+    bool viewAsStated = false;
+    /// Whether x is seconds and written as a clock: its ticks, its readings and
+    /// a band's corners as hh:mm:ss and a fraction, what is nought at the front
+    /// left out, at the steps a clock is read in (Ticks.hpp, clockTicks). On a
+    /// logarithmic x it is not. Written into a view's state only while on.
+    bool xClock = false;
 };
 
 /// What a reader chooses about one line.
@@ -541,6 +563,13 @@ struct LineSettings
     /// value is FigureSettings::colourMissing.
     bool colourByValue = false;
     double colourValue = std::numeric_limits<double>::quiet_NaN();
+    /// Drawn as a staircase: each sample's value held to the next sample's x,
+    /// and then a step to it -- what a sampled signal is between its samples,
+    /// where a straight stroke claims values nobody took. Before a missing
+    /// sample the value is held up to its x. The corners are of
+    /// the stroke alone: the samples are what is marked, read and picked.
+    /// Written into a view's state only while on.
+    bool steps = false;
 };
 
 /// Which button a press came from.
@@ -1150,6 +1179,15 @@ public:
     /// Throws std::invalid_argument when there are not as many labels as
     /// values, or a value is not finite.
     void setTicks(FigureAxis axis, std::vector<double> values, std::vector<std::string> labels);
+    /// What an axis of this figure would be numbered at if it ran `low`..`high`
+    /// over `extent` pixels, by the figure's own rules and style: for a host
+    /// that draws a second axis of its own beside the figure -- an overview of
+    /// all of x under a pane that shows some of it -- and wants the two to be
+    /// ruled and written alike. Not the host's own words (setTicks).
+    [[nodiscard]] TickSet ticksBetween(FigureAxis axis, double low, double high,
+                                       double extent) const;
+    /// A value as such an axis writes one between its ticks.
+    [[nodiscard]] std::string textOn(FigureAxis axis, double value, double low, double high) const;
     /// How far the view is zoomed in on each axis.
     [[nodiscard]] ViewZoom zoom() const { return {camera_.x.view.zoom, camera_.y.view.zoom}; }
 

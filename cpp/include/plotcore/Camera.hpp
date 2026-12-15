@@ -156,6 +156,9 @@ public:
     PaneRect area;
     double maxZoom = 256.0;
     double panKeep = 0.25;
+    /// Whether setViewRange shows the window asked for, rather than the part of
+    /// it a gesture could reach. See FigureSettings::viewAsStated.
+    bool asStated = false;
     /// A band under this many pixels on a side it takes is a slip, not a window.
     double minimumBand = 12.0;
 

@@ -556,6 +556,37 @@ unsafe extern "C" {
         labels: *const *const c_char,
         count: i64,
     ) -> plotcore_status;
+    pub fn plotcore_ticks_between(
+        figure: *const plotcore_figure,
+        axis: i32,
+        low: c_double,
+        high: c_double,
+        extent: c_double,
+        values: *mut c_double,
+        capacity: i64,
+        count: *mut i64,
+    ) -> plotcore_status;
+    pub fn plotcore_tick_text(
+        figure: *const plotcore_figure,
+        axis: i32,
+        low: c_double,
+        high: c_double,
+        extent: c_double,
+        tick: i64,
+        buffer: *mut c_char,
+        capacity: i64,
+        length: *mut i64,
+    ) -> plotcore_status;
+    pub fn plotcore_axis_text(
+        figure: *const plotcore_figure,
+        axis: i32,
+        value: c_double,
+        low: c_double,
+        high: c_double,
+        buffer: *mut c_char,
+        capacity: i64,
+        length: *mut i64,
+    ) -> plotcore_status;
     pub fn plotcore_add_rule(
         figure: *mut plotcore_figure,
         axis: i32,

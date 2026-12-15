@@ -470,8 +470,15 @@ void Figure::setXView(double x0, double x1)
         }
         const PlotLine line = lines.drawLine(index);
         const PlotAxis axis = lines.drawAxis(index);
+        const bool steps = lineSettings(index).steps;
+        double before = std::numeric_limits<double>::quiet_NaN();
         for (long long i = 0; i < line.count; ++i) {
             const double x = xOf(line, axis, i);
+            if (steps && before < low && x > low) {
+                // The value held into the window from the sample before it.
+                take(line.values[i - 1]);
+            }
+            before = x;
             if (x >= low && x <= high) {
                 take(line.values[i]);
             }
@@ -694,6 +701,7 @@ void Figure::refresh()
 
     camera_.flipped = settings_.flipped;
     camera_.maxZoom = maxZoomFor(longest);
+    camera_.asStated = settings_.viewAsStated;
     camera_.x.logarithmic = settings_.xLog;
     camera_.x.base = settings_.xLogBase;
     camera_.x.bounds = xBounds(xMin, xMax, xPositive, settings_.xLog, settings_.xLogBase);
@@ -822,6 +830,9 @@ TickSet Figure::ticksOn(FigureAxis axis, double extent, bool up, const TickStyle
 {
     const CameraAxis& camera = axis == FigureAxis::X ? camera_.x : camera_.y;
     const auto& named = namedTicks_[axis == FigureAxis::X ? 0 : 1];
+    if (!named && axis == FigureAxis::X && settings_.xClock && !camera.logarithmic) {
+        return clockTicks(camera.viewLow(), camera.viewHigh(), extent, up, style);
+    }
     if (!named) {
         return tickValues(camera.viewLow(), camera.viewHigh(), camera.logarithmic, camera.base,
                           extent, up, style);
@@ -846,6 +857,29 @@ TickSet Figure::ticksOn(FigureAxis axis, double extent, bool up, const TickStyle
         out.texts.push_back(std::move(label));
     }
     return out;
+}
+
+TickSet Figure::ticksBetween(FigureAxis axis, double low, double high, double extent) const
+{
+    const bool x = axis == FigureAxis::X;
+    const bool log = x ? settings_.xLog : settings_.yLog;
+    const bool up = x == settings_.flipped;
+    TickStyle style;
+    style.target = style_.tickTarget;
+    style.fontPixels = style_.tickPixels;
+    style.denseFactor = style_.denseFactor;
+    return x && settings_.xClock && !log
+               ? clockTicks(low, high, extent, up, style)
+               : tickValues(low, high, log, x ? settings_.xLogBase : settings_.yLogBase, extent, up,
+                            style);
+}
+
+std::string Figure::textOn(FigureAxis axis, double value, double low, double high) const
+{
+    const bool x = axis == FigureAxis::X;
+    const bool log = x ? settings_.xLog : settings_.yLog;
+    return x && settings_.xClock && !log ? clockLabel(value, low, high)
+                                         : axisLabel(value, low, high, log);
 }
 
 Figure::Layout Figure::layout() const
@@ -2098,7 +2132,11 @@ Scene Figure::compose(const SceneRequest& request)
     const Layout lay = layout();
     camera_.area = lay.area;
     const FigureStyle& s = style_;
-    const Chrome chrome = chromeFor(settings_.dark, settings_.paper);
+    Chrome chrome = chromeFor(settings_.dark, settings_.paper);
+    const std::optional<Rgba> paneGround = settings_.paper ? std::nullopt : settings_.paneColour;
+    if (!settings_.paper && settings_.groundColour.has_value()) {
+        chrome.ground = *settings_.groundColour;
+    }
     const SceneOptions& want = request.geometry;
 
     Scene scene;
@@ -2234,6 +2272,8 @@ Scene Figure::compose(const SceneRequest& request)
         axes.push_back(axis);
         windows.push_back(window);
 
+        line.steps = own.steps;
+
         std::vector<Point> points;
         std::vector<PlotRun> runs;
         const PlotView view = lineView(line, upright);
@@ -2266,8 +2306,11 @@ Scene Figure::compose(const SceneRequest& request)
         if (marks) {
             for (const PlotRun& run : runs) {
                 marked.insert(marked.end(), points.begin() + run.first,
-                              points.begin() + run.first + run.count);
+                              points.begin() + run.first + run.count - (run.held ? 1 : 0));
             }
+        }
+        if (own.steps) {
+            stepRuns(points, runs);
         }
         if (adaptive) {
             strokeAround(bars.grid, bars.dense, view, points, runs);
@@ -2508,6 +2551,11 @@ Scene Figure::compose(const SceneRequest& request)
     };
     const double hairline = s.ruleWidth;
 
+    // --- the pane's own ground, under the rules --------------------------------
+    if (paneGround.has_value() && !request.transparent) {
+        scene.under.push_back(boxed(lay.area, *paneGround, clear, 0.0, Mark::Layer::Grid));
+    }
+
     // --- the rules, under everything ----------------------------------------
     const PaneRect& a = lay.area;
     const auto alongX = [&](double fraction) { return jsRound(a.x + fraction * a.width); };
@@ -2524,6 +2572,16 @@ Scene Figure::compose(const SceneRequest& request)
                            const TickSet& found) {
         if (namedTicks_[axis == FigureAxis::X ? 0 : 1]) {
             return settings_.grid == GridMode::None ? std::vector<double>{} : found.values;
+        }
+        if (axis == FigureAxis::X && settings_.xClock && !found.logarithmic &&
+            (settings_.grid == GridMode::Loose || settings_.grid == GridMode::Dense)) {
+            // A clock's steps are its own, and so are the rules between them.
+            return settings_.grid == GridMode::Loose || found.values.size() < 2
+                       ? found.values
+                       : plotcore::ticksBetween(
+                             camera.viewLow(), camera.viewHigh(),
+                             clockStep(camera.viewHigh() - camera.viewLow(),
+                                       tickStyle.target * tickStyle.denseFactor));
         }
         return gridValues(settings_.grid, camera.viewLow(), camera.viewHigh(), step, found,
                           tickStyle);
@@ -3058,10 +3116,13 @@ Scene Figure::compose(const SceneRequest& request)
         reading.x = taken->x;
         reading.y = taken->y;
         reading.at = Point(a.x + taken->px, a.y + taken->py);
-        reading.xText = taken->xRange.has_value()
-                            ? readingText(taken->xRange->low) + "\xE2\x80\x93" +
-                                  readingText(taken->xRange->high)
-                            : readingText(taken->x);
+        const auto xReading = [&](double value) {
+            return settings_.xClock && !settings_.xLog ? clockText(value, 6, true)
+                                                       : readingText(value);
+        };
+        reading.xText = taken->xRange.has_value() ? xReading(taken->xRange->low) + "\xE2\x80\x93" +
+                                                        xReading(taken->xRange->high)
+                                                  : xReading(taken->x);
         reading.yText = taken->yRange.has_value()
                             ? readingText(taken->yRange->low) + "\xE2\x80\x93" +
                                   readingText(taken->yRange->high)
@@ -3442,7 +3503,9 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
     // the same precision, and a reader zooming in is given digits as the
     // ticks close up.
     const auto xNumber = [&](double value) {
-        return axisLabel(value, cx.viewLow(), cx.viewHigh(), lay.xTicks.logarithmic);
+        return settings_.xClock && !settings_.xLog
+                   ? clockLabel(value, cx.viewLow(), cx.viewHigh())
+                   : axisLabel(value, cx.viewLow(), cx.viewHigh(), lay.xTicks.logarithmic);
     };
     const auto yNumber = [&](double value) {
         return axisLabel(value, cy.viewLow(), cy.viewHigh(), lay.yTicks.logarithmic);
@@ -3749,7 +3812,10 @@ std::string Figure::xNumber(double value)
 {
     refresh();
     const Layout lay = layout();
-    return axisLabel(value, camera_.x.viewLow(), camera_.x.viewHigh(), lay.xTicks.logarithmic);
+    return settings_.xClock && !settings_.xLog
+               ? clockLabel(value, camera_.x.viewLow(), camera_.x.viewHigh())
+               : axisLabel(value, camera_.x.viewLow(), camera_.x.viewHigh(),
+                           lay.xTicks.logarithmic);
 }
 
 std::string Figure::yNumber(double value)
@@ -4275,6 +4341,9 @@ std::string Figure::state(bool withLines) const
             .set("legend", Value::of(line.legend))
             .set("legendGroup", Value::of(line.legendGroup))
             .set("markers", line.markers.has_value() ? Value::of(*line.markers) : Value());
+        if (line.steps) {
+            one.set("steps", Value::of(true));
+        }
         lines.items.push_back(std::move(one));
     }
     Value view = Value::object();
@@ -4339,6 +4408,20 @@ std::string Figure::state(bool withLines) const
         .set("dark", Value::of(settings_.dark))
         .set("paper", Value::of(settings_.paper))
         .set("stacked", Value::of(settings_.stacked));
+    // Written only once set, so that a view saved by a host that has no use for
+    // them is the view it always was.
+    if (settings_.groundColour.has_value()) {
+        root.set("groundColour", Value::of(hexOf(*settings_.groundColour)));
+    }
+    if (settings_.paneColour.has_value()) {
+        root.set("paneColour", Value::of(hexOf(*settings_.paneColour)));
+    }
+    if (settings_.viewAsStated) {
+        root.set("viewAsStated", Value::of(true));
+    }
+    if (settings_.xClock) {
+        root.set("xClock", Value::of(true));
+    }
     if (withLines) {
         root.set("lines", std::move(lines));
     }
@@ -4456,6 +4539,16 @@ bool Figure::restore(const std::string& text)
     next.dark = root.boolOr("dark", next.dark);
     next.paper = root.boolOr("paper", next.paper);
     next.stacked = root.boolOr("stacked", next.stacked);
+    // A view without them was written with them unset.
+    for (const auto& [key, member] : {std::pair{"groundColour", &FigureSettings::groundColour},
+                                      std::pair{"paneColour", &FigureSettings::paneColour}}) {
+        const json::Value* found = root.find(key);
+        next.*member = found != nullptr && found->kind == json::Value::Kind::String
+                           ? std::optional<Rgba>(colourOf(found->text))
+                           : std::nullopt;
+    }
+    next.viewAsStated = root.boolOr("viewAsStated", false);
+    next.xClock = root.boolOr("xClock", false);
     setSettings(next);
 
     if (const json::Value* lines = root.find("lines");
@@ -4488,6 +4581,7 @@ bool Figure::restore(const std::string& text)
             line.width = std::max(0.0, one.numberOr("width", line.width));
             (void)dashOf(one.textOr("dash", dashName(line.dash)), line.dash);
             line.legend = one.boolOr("legend", line.legend);
+            line.steps = one.boolOr("steps", false);
             line.legendGroup = one.textOr("legendGroup", line.legendGroup);
             if (const json::Value* marks = one.find("markers"); marks != nullptr) {
                 line.markers = marks->kind == json::Value::Kind::Bool
@@ -4498,8 +4592,9 @@ bool Figure::restore(const std::string& text)
         }
     }
     if (const json::Value* view = root.find("view"); view != nullptr) {
-        const auto zoomOf = [](double zoom) {
-            return zoom >= 1.0 && std::isfinite(zoom) ? zoom : 1.0;
+        const double least = settings_.viewAsStated ? 0.0 : 1.0;
+        const auto zoomOf = [least](double zoom) {
+            return zoom >= least && zoom > 0.0 && std::isfinite(zoom) ? zoom : 1.0;
         };
         camera_.x.view = {zoomOf(view->numberOr("zoomX", 1.0)), view->numberOr("panX", 0.0)};
         camera_.y.view = {zoomOf(view->numberOr("zoomY", 1.0)), view->numberOr("panY", 0.0)};

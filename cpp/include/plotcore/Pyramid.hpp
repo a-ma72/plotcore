@@ -365,6 +365,13 @@ struct ColumnFold
 ///
 /// `out` is cleared first. Its size is at most two a column, and one more
 /// where a column of elements meets a folded one.
-void foldColumns(const LinePyramid& pyramid, std::span<const double> edges, ColumnFold& out);
+///
+/// With `ends`, a folded column is its first and its last element too, where
+/// the pyramid holds the elements: four a column at most. Columns that follow
+/// on from one another need neither -- the seam is the stroke between them --
+/// but one before a pause is left from its last element and not from an
+/// extreme of it, and the stroke across the pause is as long as the pause.
+void foldColumns(const LinePyramid& pyramid, std::span<const double> edges, ColumnFold& out,
+                 bool ends = false);
 
 } // namespace plotcore

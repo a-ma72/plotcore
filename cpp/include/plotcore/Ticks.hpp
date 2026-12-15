@@ -149,6 +149,25 @@ logLabels(const std::vector<double>& values, double base, const std::vector<doub
 [[nodiscard]] TickSet tickValues(double low, double high, bool logarithmic, double base,
                                  double extent, bool vertical, const TickStyle& style = {});
 
+// --- an axis of seconds, written as a clock -------------------------------
+
+/// `seconds` as hh:mm:ss and `decimals` of a second, the hours left out while
+/// there are none and the minutes while there are none of either: 01:02:05,
+/// 02:05.5, 05.25. With `trim` the zeros a fraction ends in are left out too.
+[[nodiscard]] std::string clockText(double seconds, int decimals, bool trim = false);
+/// A step a clock is read in, giving roughly `target` of them across `span`
+/// seconds: niceStep's under a second; 1, 2, 5, 10, 15 or 30 seconds or
+/// minutes; 1, 2, 3, 6 or 12 hours; and whole days by niceStep.
+[[nodiscard]] double clockStep(double span, double target);
+/// tickValues for an axis of seconds numbered as a clock: every number with
+/// the decimals the step asks for, and, along the foot, no more of them than
+/// there is room to write.
+[[nodiscard]] TickSet clockTicks(double low, double high, double extent, bool vertical,
+                                 const TickStyle& style = {});
+/// axisLabel for such an axis: a value on it, to the precision its ticks have
+/// between them.
+[[nodiscard]] std::string clockLabel(double value, double low, double high);
+
 /// Whether `value` is one of `values`, to within what two ways of computing one
 /// number differ by.
 [[nodiscard]] bool holds(const std::vector<double>& values, double value);

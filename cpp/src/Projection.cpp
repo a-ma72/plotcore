@@ -150,15 +150,8 @@ PlotView lineView(const PlotLine& line, const PlotView& view)
     return own;
 }
 
-std::optional<PlotWindow> windowFor(double low, double high, long long length, long long buckets)
+long long bucketFor(double low, double high, long long buckets)
 {
-    if (length <= 0 || buckets <= 0) {
-        return {};
-    }
-    if (!std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
-        return {};
-    }
-
     // A bucket small enough to put `buckets` of them across twice the visible
     // span. A power of two, and ceiling rather than nearest, so that zooming
     // steps from one octave to the next -- an arbitrary bucket would shimmer,
@@ -170,7 +163,19 @@ std::optional<PlotWindow> windowFor(double low, double high, long long length, l
     while (static_cast<double>(bucket) < wanted && bucket < (std::int64_t{1} << 40)) {
         bucket <<= 1;
     }
+    return bucket;
+}
 
+std::optional<PlotWindow> windowFor(double low, double high, long long length, long long buckets)
+{
+    if (length <= 0 || buckets <= 0) {
+        return {};
+    }
+    if (!std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
+        return {};
+    }
+
+    const long long bucket = bucketFor(low, high, buckets);
     const long long span = bucket * buckets;
     if (span >= length) {
         // The whole-line summary already covers this much at this bucket or
@@ -195,6 +200,27 @@ std::optional<PlotWindow> windowFor(double low, double high, long long length, l
         return {};
     }
     return PlotWindow{first, take, bucket, columns};
+}
+
+void stepRuns(std::vector<Point>& points, std::vector<PlotRun>& runs)
+{
+    std::vector<Point> stepped;
+    stepped.reserve(2 * points.size());
+    for (PlotRun& run : runs) {
+        const auto first = static_cast<int>(stepped.size());
+        for (int i = run.first; i < run.first + run.count; ++i) {
+            const Point& at = points[static_cast<std::size_t>(i)];
+            if (i > run.first) {
+                const Point held = points[static_cast<std::size_t>(i) - 1];
+                if (held.x() != at.x() && held.y() != at.y()) {
+                    stepped.emplace_back(at.x(), held.y());
+                }
+            }
+            stepped.push_back(at);
+        }
+        run = PlotRun{first, static_cast<int>(stepped.size()) - first};
+    }
+    points = std::move(stepped);
 }
 
 void dashRuns(std::vector<Point>& points, std::vector<PlotRun>& runs,
@@ -435,7 +461,7 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
 
     // Where the current run started, as an index into `points`.
     int open = -1;
-    const auto closeRun = [&]() {
+    const auto closeRun = [&](bool held = false) {
         if (open < 0) {
             return;
         }
@@ -452,7 +478,7 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
                                [&](const Point& p) { return p.x() == at.x() && p.y() == at.y(); });
         };
         if (length >= 2 && !onePoint()) {
-            runs.push_back({open, length});
+            runs.push_back({open, length, held});
         }
         else if (length >= 1) {
             // A run of one station is a point, and a stroke needs a direction.
@@ -468,6 +494,17 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
         }
         points.emplace_back(std::clamp(px, -kFarAway, kFarAway),
                             std::clamp(py, -kFarAway, kFarAway));
+    };
+
+    // A run ended by the missing sample at `x`, the last value held up to it
+    // where the line holds its values.
+    const auto endRun = [&](double x) {
+        const bool held = line.steps && !line.summarised && open >= 0 && xMap.draws(x);
+        if (held) {
+            const double level = points.back().y();
+            place(toX(x), level);
+        }
+        closeRun(held);
     };
 
     const auto count = static_cast<std::int64_t>(line.count);
@@ -491,7 +528,7 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
             const double value = line.values[i];
             const double x = xOf(line, axis, i);
             if (!yMap.draws(value) || !xMap.draws(x)) {
-                closeRun();
+                endRun(x);
                 continue;
             }
             place(toX(x), toY(value));
@@ -583,7 +620,7 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
             const double x =
                 line.positions != nullptr ? xOf(line, axis, i) : x0 + static_cast<double>(i) * dx;
             if (!yMap.draws(value) || !xMap.draws(x)) {
-                closeRun();
+                endRun(x);
                 continue;
             }
             place(toX(x), toY(value));

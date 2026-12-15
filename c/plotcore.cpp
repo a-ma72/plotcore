@@ -261,6 +261,8 @@ const Field<bool FigureSettings::*> kBools[] = {
     {"colourReversed", &FigureSettings::colourReversed},
     {"colourLog", &FigureSettings::colourLog},
     {"colourBar", &FigureSettings::colourBar},
+    {"viewAsStated", &FigureSettings::viewAsStated},
+    {"xClock", &FigureSettings::xClock},
 };
 
 const Field<double FigureSettings::*> kNumbers[] = {
@@ -289,6 +291,7 @@ const Field<bool LineSettings::*> kLineBools[] = {
     {"emphasised", &LineSettings::emphasised},
     {"markerFilled", &LineSettings::markerFilled},
     {"colourByValue", &LineSettings::colourByValue},
+    {"steps", &LineSettings::steps},
 };
 
 const Field<double LineSettings::*> kLineNumbers[] = {
@@ -302,6 +305,13 @@ const Field<double LineSettings::*> kLineNumbers[] = {
 const Field<std::string LineSettings::*> kLineTexts[] = {
     {"axisLabel", &LineSettings::axisLabel},
     {"legendGroup", &LineSettings::legendGroup},
+};
+
+// Colours that are none until set, and none again at an alpha below 0.
+const Field<std::optional<Rgba> FigureSettings::*> kOptionalColours[] = {
+    {"colourMissing", &FigureSettings::colourMissing},
+    {"groundColour", &FigureSettings::groundColour},
+    {"paneColour", &FigureSettings::paneColour},
 };
 
 const Field<Rgba LineColours::*> kColours[] = {
@@ -1471,9 +1481,9 @@ plotcore_status plotcore_set_colour(plotcore_figure* figure, const char* name, p
     PLOTCORE_NEED(figure)
     return guarded([&] {
         FigureSettings settings = figure->figure.settings();
-        if (name != nullptr && std::string_view(name) == "colourMissing") {
-            // A negative alpha is none: the faint ink.
-            settings.colourMissing =
+        if (const auto* optional = find(kOptionalColours, name)) {
+            // A negative alpha is none.
+            settings.*(optional->member) =
                 value.alpha < 0.0 ? std::nullopt : std::optional<Rgba>(colourOf(value));
             figure->figure.setSettings(settings);
             return PLOTCORE_OK;
@@ -1623,10 +1633,10 @@ plotcore_status plotcore_get_colour(const plotcore_figure* figure, const char* n
                                     plotcore_rgba* value)
 {
     PLOTCORE_NEED(figure)
-    if (name != nullptr && std::string_view(name) == "colourMissing") {
+    if (const auto* optional = find(kOptionalColours, name)) {
         if (value != nullptr) {
-            const std::optional<Rgba>& missing = figure->figure.settings().colourMissing;
-            *value = missing.has_value() ? rgbaOf(*missing) : plotcore_rgba{0.0, 0.0, 0.0, -1.0};
+            const std::optional<Rgba>& found = figure->figure.settings().*(optional->member);
+            *value = found.has_value() ? rgbaOf(*found) : plotcore_rgba{0.0, 0.0, 0.0, -1.0};
         }
         return PLOTCORE_OK;
     }
@@ -1842,6 +1852,62 @@ plotcore_status plotcore_set_ticks(plotcore_figure* figure, int32_t axis, const 
     return guarded([&] {
         figure->figure.setTicks(axis == 0 ? FigureAxis::X : FigureAxis::Y, std::move(at),
                                 std::move(said));
+        return PLOTCORE_OK;
+    });
+}
+
+plotcore_status plotcore_ticks_between(const plotcore_figure* figure, int32_t axis, double low,
+                                       double high, double extent, double* values, int64_t capacity,
+                                       int64_t* count)
+{
+    PLOTCORE_NEED(figure)
+    if (axis != 0 && axis != 1) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "ticks are on axis 0, x, or 1, y");
+    }
+    return guarded([&] {
+        const TickSet found = figure->figure.ticksBetween(axis == 0 ? FigureAxis::X : FigureAxis::Y,
+                                                          low, high, extent);
+        const auto all = static_cast<int64_t>(found.values.size());
+        for (int64_t i = 0; values != nullptr && i < std::min(all, capacity); ++i) {
+            values[i] = found.values[static_cast<std::size_t>(i)];
+        }
+        if (count != nullptr) {
+            *count = all;
+        }
+        return PLOTCORE_OK;
+    });
+}
+
+plotcore_status plotcore_tick_text(const plotcore_figure* figure, int32_t axis, double low,
+                                   double high, double extent, int64_t tick, char* buffer,
+                                   int64_t capacity, int64_t* length)
+{
+    PLOTCORE_NEED(figure)
+    if (axis != 0 && axis != 1) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "ticks are on axis 0, x, or 1, y");
+    }
+    return guarded([&] {
+        const TickSet found = figure->figure.ticksBetween(axis == 0 ? FigureAxis::X : FigureAxis::Y,
+                                                          low, high, extent);
+        if (tick < 0 || static_cast<std::size_t>(tick) >= found.texts.size()) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "no such tick");
+        }
+        copyText(found.texts[static_cast<std::size_t>(tick)].text, buffer, capacity, length);
+        return PLOTCORE_OK;
+    });
+}
+
+plotcore_status plotcore_axis_text(const plotcore_figure* figure, int32_t axis, double value,
+                                   double low, double high, char* buffer, int64_t capacity,
+                                   int64_t* length)
+{
+    PLOTCORE_NEED(figure)
+    if (axis != 0 && axis != 1) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "an axis is 0, x, or 1, y");
+    }
+    return guarded([&] {
+        copyText(figure->figure.textOn(axis == 0 ? FigureAxis::X : FigureAxis::Y, value, low, high),
+                 buffer, capacity, length);
         return PLOTCORE_OK;
     });
 }

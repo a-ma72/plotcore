@@ -1687,6 +1687,85 @@ impl Figure {
         })
     }
 
+    /// What `axis` of this figure would be numbered at if it ran `low` to
+    /// `high` over `extent` pixels, each value with what it is written as: for
+    /// a host that draws a second axis beside the figure -- an overview of all
+    /// of x under a pane that shows some of it -- and wants the two ruled and
+    /// written alike.
+    pub fn ticks_between(
+        &self,
+        axis: Axis,
+        low: f64,
+        high: f64,
+        extent: f64,
+    ) -> Result<Vec<(f64, String)>> {
+        let axis = axis as i32;
+        let mut count = 0;
+        // SAFETY: no room is claimed, and one out-parameter.
+        check(unsafe {
+            sys::plotcore_ticks_between(
+                self.raw(),
+                axis,
+                low,
+                high,
+                extent,
+                std::ptr::null_mut(),
+                0,
+                &mut count,
+            )
+        })?;
+        let mut values = vec![0.0; count.max(0) as usize];
+        // SAFETY: room for as many values as there are.
+        check(unsafe {
+            sys::plotcore_ticks_between(
+                self.raw(),
+                axis,
+                low,
+                high,
+                extent,
+                values.as_mut_ptr(),
+                count,
+                &mut count,
+            )
+        })?;
+        let mut ticks = Vec::with_capacity(values.len());
+        for (tick, value) in values.into_iter().enumerate() {
+            // SAFETY: the buffer is the length copied asks for.
+            let text = copied(|buffer, capacity, length| unsafe {
+                sys::plotcore_tick_text(
+                    self.raw(),
+                    axis,
+                    low,
+                    high,
+                    extent,
+                    tick as i64,
+                    buffer,
+                    capacity,
+                    length,
+                )
+            })?;
+            ticks.push((value, text));
+        }
+        Ok(ticks)
+    }
+
+    /// `value` as an axis running `low` to `high` writes one between its ticks.
+    pub fn axis_text(&self, axis: Axis, value: f64, low: f64, high: f64) -> Result<String> {
+        // SAFETY: the buffer is the length copied asks for.
+        copied(|buffer, capacity, length| unsafe {
+            sys::plotcore_axis_text(
+                self.raw(),
+                axis as i32,
+                value,
+                low,
+                high,
+                buffer,
+                capacity,
+                length,
+            )
+        })
+    }
+
     // --- references, in the data's units ------------------------------------
 
     /// A rule across the pane at `value` on `axis`, at any zoom, on a
@@ -1867,8 +1946,9 @@ impl Figure {
         check(unsafe { sys::plotcore_set_text(self.raw(), name.as_ptr(), value.as_ptr()) })
     }
 
-    /// A colour by name. `colourMissing` takes an alpha below 0 for none, the
-    /// faint ink, and answers so in `get_colour`.
+    /// A colour by name. `colourMissing`, `groundColour` and `paneColour` take
+    /// an alpha below 0 for none -- the faint ink, the theme's ground and the
+    /// figure's -- and answer so in `get_colour`.
     pub fn set_colour(&mut self, name: &str, value: Rgba) -> Result<()> {
         let name = c_string(name)?;
         // SAFETY: plain arguments.
@@ -2065,7 +2145,8 @@ impl Figure {
         check(unsafe { sys::plotcore_reset_view(self.raw()) })
     }
 
-    /// The window named in values, clipped to what the axes can draw.
+    /// The window named in values, clipped to what the axes can draw -- or,
+    /// while `viewAsStated` is on, as it was stated.
     pub fn set_view(&mut self, x0: f64, x1: f64, y0: f64, y1: f64) -> Result<()> {
         // SAFETY: plain arguments.
         check(unsafe { sys::plotcore_set_view(self.raw(), x0, x1, y0, y1) })
@@ -2799,6 +2880,63 @@ mod tests {
         assert_eq!(image.rgba.len(), image.width * image.height * 4);
         let request = SceneRequest { forms: FORM_ALL & !FORM_IMAGE, ..SceneRequest::default() };
         assert_eq!(figure.scene_for(&request).unwrap().lines[0].markers.len(), n);
+    }
+
+    #[test]
+    fn an_overview_is_numbered_as_the_axis_it_is_of() {
+        let mut figure = Figure::new();
+        figure.set_size(800.0, 400.0, 1.0).unwrap();
+        let line = figure.add_line(&[1.0; 7201], "a").unwrap();
+        figure.set_line_index_axis(line, 0.0, 1.0).unwrap();
+        let said = |ticks: Vec<(f64, String)>| -> Vec<String> {
+            ticks.into_iter().map(|(_, text)| text).collect()
+        };
+        for clock in [false, true] {
+            figure.set_bool("xClock", clock).unwrap();
+            let scene = figure.scene().unwrap();
+            let [x0, x1, ..] = scene.view;
+            let ticks = figure.ticks_between(Axis::X, x0, x1, scene.area.width).unwrap();
+            let drawn: Vec<String> = scene.texts().map(|mark| mark.text.clone()).collect();
+            assert!(ticks.len() > 2);
+            for text in said(ticks) {
+                assert!(drawn.contains(&text), "{text} is not one of {drawn:?}");
+            }
+        }
+        let ticks = said(figure.ticks_between(Axis::X, 0.0, 7200.0, 800.0).unwrap());
+        assert_eq!(ticks[..3], ["00", "15:00", "30:00"]);
+        assert_eq!(ticks[4], "01:00:00");
+        assert_eq!(figure.axis_text(Axis::X, 65.25, 0.0, 4.0).unwrap(), "01:05.250");
+        assert!(figure.ticks_between(Axis::X, 1.0, 1.0, 800.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_host_states_the_view_the_steps_and_the_ground() {
+        let mut figure = Figure::new();
+        figure.set_size(800.0, 400.0, 1.0).unwrap();
+        let line = figure.add_line(&[1.0, 3.0, 2.0], "a").unwrap();
+
+        figure.set_x_view(-5.0, 10.0).unwrap();
+        assert!(figure.view()[1] < 5.0, "clipped until asked");
+        figure.set_bool("viewAsStated", true).unwrap();
+        figure.set_x_view(-5.0, 10.0).unwrap();
+        let [x0, x1, ..] = figure.view();
+        assert!((x0 + 5.0).abs() < 1e-9 && (x1 - 10.0).abs() < 1e-9, "{x0} {x1}");
+
+        assert!(!figure.line_bool(line, "steps").unwrap());
+        assert_eq!(figure.scene().unwrap().lines[0].runs[0].len(), 3);
+        figure.set_line_bool(line, "steps", true).unwrap();
+        assert_eq!(figure.scene().unwrap().lines[0].runs[0].len(), 5);
+
+        assert!(figure.get_colour("paneColour").unwrap().alpha < 0.0);
+        let before = figure.scene().unwrap().under.len();
+        let ground = Rgba::new(0.1, 0.1, 0.1, 1.0);
+        let pane = Rgba::new(0.2, 0.2, 0.2, 1.0);
+        figure.set_colour("groundColour", ground).unwrap();
+        figure.set_colour("paneColour", pane).unwrap();
+        let scene = figure.scene().unwrap();
+        assert_eq!(scene.ground, ground);
+        assert_eq!(scene.under.len(), before + 1);
+        assert_eq!(scene.under[0].fill, pane);
     }
 
     #[test]

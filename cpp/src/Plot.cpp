@@ -58,6 +58,11 @@ TimeBase everyOther(const TimeBase& time)
 
 } // namespace
 
+/// How many pane columns a bucket of elements may span before the line is
+/// folded a column at a time instead (Plot::foldUneven). An even line's bucket
+/// spans at most two: it is a column's elements, rounded up to a power of two.
+constexpr double kUnevenColumns = 4.0;
+
 struct Plot::Line
 {
     std::string name;
@@ -124,6 +129,9 @@ struct Plot::Line
     mutable std::vector<double> foldValues;
     mutable std::vector<double> foldXs;
     mutable bool foldSummarised = false;
+    /// The columns foldUneven last folded onto foldValues, or none when they
+    /// are foldLog's.
+    mutable std::optional<ColumnGrid> unevenGrid;
 
     // What the axes are drawn between, kept for the reason the folds are, and
     // for a sharper one: a figure asks for all three once per line per frame.
@@ -201,6 +209,7 @@ struct Plot::Line
         closerAt.clear();
         foldArmed = false;
         grid.clear();
+        unevenGrid.reset();
         viewTime.clear();
         befores = {};
     }
@@ -1830,11 +1839,27 @@ void Plot::foldCloser(Line& line) const
     // the bucket that puts one of them on each column of it.
     const int buckets = 2 * columns_;
     std::optional<PlotWindow> want = windowFor(low, high, drawnOf(line).length, buckets);
-    if (!want.has_value()) {
-        line.window.reset();
-        return;
-    }
     const long long base = drawnOf(line).baseBucket();
+    if (!want.has_value()) {
+        // No run shorter than the line -- which is not to say that the summary
+        // is fine enough. It has a bucket a column and the run has two, so
+        // between the two lies an octave of zoom where the run wanted is the
+        // whole line and finer than the summary: a line of between one and two
+        // elements a column was drawn two elements a bucket however far it was
+        // zoomed in, and any line as much as twice as coarsely as the pane.
+        long long bucket = high > low ? bucketFor(low, high, buckets) : line.stride;
+        if (!line.reader) {
+            bucket = std::max(bucket, base);
+        }
+        // A bucket not much finer is not worth a second fold: the summary's is
+        // the elements by the pane's columns, and not a power of two.
+        if (2 * line.stride < 3 * bucket) {
+            line.window.reset();
+            return;
+        }
+        const long long whole = drawnOf(line).length;
+        want = PlotWindow{0, whole, bucket, static_cast<int>((whole + bucket - 1) / bucket)};
+    }
     if (want->bucket < base && !line.reader) {
         // Finer than anything held, and nothing to read it from: the finest
         // run the pyramid can fold, which is a run at its base. Asked for as
@@ -1888,6 +1913,111 @@ void Plot::foldCloser(Line& line) const
     line.window = want;
 }
 
+void Plot::foldAt(Line& line, const std::vector<double>& edges, bool ends) const
+{
+    const TimeBase* time = timeOf(line);
+    ColumnFold fold;
+    foldColumns(drawnOf(line), edges, fold, ends);
+    line.foldValues = std::move(fold.values);
+    line.foldXs.resize(fold.positions.size());
+    for (std::size_t i = 0; i < fold.positions.size(); ++i) {
+        const double p = fold.positions[i];
+        if (time == nullptr) {
+            line.foldXs[i] = startOf(line) + p * stepOf(line);
+        }
+        else {
+            line.foldXs[i] = timeAt(line, *time, static_cast<long long>(std::max(p, 0.0)), false);
+        }
+    }
+    line.foldSummarised = fold.summarised;
+}
+
+bool Plot::foldUneven(Line& line, long long bucket) const
+{
+    const TimeBase* time = timeOf(line);
+    // No finer than the pyramid's base there is nothing to fold a column from.
+    if (!viewSet_ || time == nullptr || bucket <= drawnOf(line).baseBucket() ||
+        !timeSorted(line, *time)) {
+        return false;
+    }
+    double low = 0.0;
+    double high = 0.0;
+    if (!positionsOf(line, viewLow_, viewHigh_, low, high)) {
+        return false;
+    }
+    const long long count = std::min<long long>(drawnOf(line).length, timeCount(line, *time));
+    const auto from = static_cast<long long>(low);
+    const auto to = std::min(static_cast<long long>(high), count) - 1;
+
+    // A run of buckets puts one on each column only where the elements come
+    // evenly. Where they do not -- many on one x at the end of a time base
+    // that stopped, a fast stretch and then a slow one, a pause -- the bucket
+    // is sized by the many, and the few are drawn a straight stroke across as
+    // much of the pane as a bucket of them takes.
+    const double widest = kUnevenColumns * (viewHigh_ - viewLow_) / columns_;
+    const auto xAt = [&](long long i) {
+        return std::clamp(timeAt(line, *time, i, false), viewLow_, viewHigh_);
+    };
+    bool uneven = false;
+    double before = to >= from ? xAt(from) : 0.0;
+    for (long long i = from; i < to && !uneven;) {
+        i = std::min(i + bucket, to);
+        const double at = xAt(i);
+        uneven = std::abs(at - before) > widest;
+        before = at;
+    }
+    if (!uneven) {
+        return false;
+    }
+
+    // The elements of each column folded on their own, as a logarithmic axis
+    // folds them: a column of one or two is drawn as its elements. The columns
+    // are those of columnGridFor, which a pan does not move, and half a pane
+    // more either side.
+    const std::optional<ColumnGrid> pane =
+        columnGridFor(viewLow_, viewHigh_, xLog_, 10.0, columns_);
+    if (!pane.has_value()) {
+        return false;
+    }
+    const auto covers = [&](const ColumnGrid& held) {
+        return held.first <= pane->first &&
+               held.first + held.count >= pane->first + pane->count + 1;
+    };
+    if (line.unevenGrid.has_value() && line.foldTime == time &&
+        line.unevenGrid->perColumn == pane->perColumn &&
+        line.unevenGrid->logarithmic == pane->logarithmic && covers(*line.unevenGrid)) {
+        return true;
+    }
+    if (line.readTime) {
+        armViewTime(line, from, to + 1);
+    }
+    ColumnGrid grid = *pane;
+    grid.first -= columns_ / 2;
+    grid.count += 2 * (columns_ / 2) + 1;
+    std::vector<double> edges;
+    edges.reserve(static_cast<std::size_t>(grid.count) + 3);
+    for (long long k = 0; k <= grid.count; ++k) {
+        edges.push_back(
+            static_cast<double>(timeBefore(line, *time, count, grid.edge(grid.first + k), false)));
+    }
+    if (!timeAscending(line, *time)) {
+        std::reverse(edges.begin(), edges.end());
+    }
+    // One element either side, so the line enters and leaves the pane however
+    // far off the next one is.
+    if (edges.front() > 0.0) {
+        edges.insert(edges.begin(), edges.front() - 1.0);
+    }
+    if (edges.back() < static_cast<double>(count)) {
+        edges.push_back(edges.back() + 1.0);
+    }
+    line.foldArmed = false;
+    foldAt(line, edges, true);
+    line.foldTime = time;
+    line.unevenGrid = grid;
+    return true;
+}
+
 bool Plot::foldLog(Line& line) const
 {
     if (!xLog_ || !viewSet_) {
@@ -1934,20 +2064,8 @@ bool Plot::foldLog(Line& line) const
             std::reverse(edges.begin(), edges.end());
         }
     }
-    ColumnFold fold;
-    foldColumns(drawnOf(line), edges, fold);
-    line.foldValues = std::move(fold.values);
-    line.foldXs.resize(fold.positions.size());
-    for (std::size_t i = 0; i < fold.positions.size(); ++i) {
-        const double p = fold.positions[i];
-        if (time == nullptr) {
-            line.foldXs[i] = startOf(line) + p * stepOf(line);
-        }
-        else {
-            line.foldXs[i] = timeAt(line, *time, static_cast<long long>(std::max(p, 0.0)), false);
-        }
-    }
-    line.foldSummarised = fold.summarised;
+    line.unevenGrid.reset();
+    foldAt(line, edges, false);
     line.foldTime = time;
     line.foldArmed = true;
     return true;
@@ -1970,6 +2088,13 @@ PlotLine Plot::drawLine(int line) const
     }
     foldSummary(line_);
     foldCloser(line_);
+    if (foldUneven(line_, held.window.has_value() ? held.window->bucket : held.stride)) {
+        drawn.values = held.foldValues.data();
+        drawn.count = static_cast<long long>(held.foldValues.size());
+        drawn.xs = held.foldXs.data();
+        drawn.summarised = held.foldSummarised;
+        return drawn;
+    }
     if (held.window.has_value() && held.readTime) {
         // The elements of a strided time base under the run drawn, so that the
         // axis this line is drawn against, asked next, is exact across it.
