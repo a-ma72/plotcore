@@ -485,6 +485,24 @@ void Camera::setViewRange(double x0, double x1, double y0, double y1)
                                     x.logarithmic);
     const Span wantY = positiveSpan(std::min(y0, y1), std::max(y0, y1), y.bounds.low, y.bounds.high,
                                     y.logarithmic);
+    if (asStated) {
+        // Only what is no window at all is refused: no span, or one a double
+        // has no places left in.
+        const auto stated = [](CameraAxis& axis, const Span& want) {
+            const double axisFrom = axisPosition(axis.bounds.low, axis.logarithmic, axis.base);
+            const double axisTo = axisPosition(axis.bounds.high, axis.logarithmic, axis.base);
+            const double from = axisPosition(want.low, axis.logarithmic, axis.base);
+            const double to = axisPosition(want.high, axis.logarithmic, axis.base);
+            const double zoom = (axisTo - axisFrom) / (to - from);
+            const double pan = (from + to) / 2.0 - (axisFrom + axisTo) / 2.0;
+            if (zoom > 0.0 && std::isfinite(zoom) && std::isfinite(pan)) {
+                axis.view = {zoom, pan};
+            }
+        };
+        stated(x, wantX);
+        stated(y, wantY);
+        return;
+    }
     x.view = viewedAxis(x.bounds.low, x.bounds.high, wantX.low, wantX.high, x.logarithmic, x.base,
                         x.minimumSpan, maxZoom, panKeep);
     y.view = viewedAxis(y.bounds.low, y.bounds.high, wantY.low, wantY.high, y.logarithmic, y.base,

@@ -157,7 +157,12 @@ answered:
   axis borrows it -- so a narrow view is the whole time base's picture to
   the bit. Every picture is a fold of what is held; with no
   reader, a window finer than the base is drawn *at* the base rather than from
-  the whole-line summary. It is one **`LineSource`**: what a `Figure` asks of
+  the whole-line summary. Where no run shorter than the line exists but the
+  summary is coarser than the pane, the run is the whole line
+  (`foldCloser`); and a line whose time base is uneven -- a tail of elements at
+  one time, a burst and then a pause -- is folded per pane column instead, as a
+  logarithmic axis folds one, since a bucket sized by the many draws the few as
+  a straight stroke (`foldUneven`). It is one **`LineSource`**: what a `Figure` asks of
   its lines, and all it asks. A host that holds its lines its own way — the
   viewer, reading a file on a thread under a shared budget — hands the figure
   a source of its own (`Figure::setSource`), and holds what it has read below
@@ -257,7 +262,19 @@ a view's state, because it is data the host holds. It reaches a host as marks
 on their own layer, **`Layer::Data`** (clipped to the pane; matplotlib paints
 it as it paints the overlay), dashes already cut, under the lines unless it is
 `over`, and a fit takes it in when it is `inFit`. `cpp/src/References.cpp`
-draws it, in the pane's upright square so a flipped view is one mapping. An
+draws it, in the pane's upright square so a flipped view is one mapping. A host
+may state a window past the lines and have it shown as stated (`viewAsStated`:
+figures that share one x are otherwise each clipped to bounds of their own; a
+gesture is clipped either way), draw a line as a staircase (`steps`: the
+corners are the stroke's, put in by `stepRuns` after the line is projected, so
+the samples are still what is marked, read and picked), and put the figure and
+the pane on grounds of its own (`groundColour`, `paneColour`, the pane's the
+first mark under the lines). An x that is
+seconds may be written as a clock (`xClock`: hh:mm:ss and a fraction, at
+`clockStep`'s steps, in the ticks, the reading and the band's corners), and a
+host that draws a second axis beside the figure asks what this one would be
+numbered at over any window (`ticksBetween`, `plotcore_ticks_between`). These
+are written into a view's state only once set. An
 axis may be numbered in the host's words (`setTicks`: its ticks and its grid
 rules at the host's values, which with `xAxis`/`yAxis` is parallel
 coordinates). A selection may be shown as a square round each selected point

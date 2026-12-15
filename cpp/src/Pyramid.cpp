@@ -9,6 +9,7 @@
 #include "plotcore/Parallel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -674,7 +675,8 @@ Extremes extremesOver(const LinePyramid& pyramid, long long first, long long las
     return found;
 }
 
-void foldColumns(const LinePyramid& pyramid, std::span<const double> edges, ColumnFold& out)
+void foldColumns(const LinePyramid& pyramid, std::span<const double> edges, ColumnFold& out,
+                 bool ends)
 {
     out.values.clear();
     out.positions.clear();
@@ -733,6 +735,28 @@ void foldColumns(const LinePyramid& pyramid, std::span<const double> edges, Colu
         if (!found.found()) {
             out.values.push_back(std::numeric_limits<double>::quiet_NaN());
             out.positions.push_back(static_cast<double>(first));
+            continue;
+        }
+        if (ends && base == 1) {
+            // In the order they occurred, each once: an extreme is often an
+            // end, and the second may be the seam, past the last of them.
+            std::array<std::pair<long long, double>, 4> at{{
+                {first, bottom.values[static_cast<std::size_t>(first)]},
+                {found.firstAt(), found.first()},
+                {found.secondAt(), found.second()},
+                {last - 1, bottom.values[static_cast<std::size_t>(last - 1)]},
+            }};
+            std::sort(at.begin(), at.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            long long before = -1;
+            for (const auto& [element, value] : at) {
+                if (element == before || !std::isfinite(value)) {
+                    continue;
+                }
+                before = element;
+                out.values.push_back(value);
+                out.positions.push_back(static_cast<double>(element));
+            }
             continue;
         }
         // The column's own first element, read only where it is wanted: after

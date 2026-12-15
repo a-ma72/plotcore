@@ -7283,3 +7283,150 @@ TEST_CASE("a scene leaves out the lines the host holds, and lays out the rest as
     CHECK(changed.lines.size() == 2);
     CHECK(changed.linesGeneration != held.linesHeld);
 }
+
+TEST_CASE("a line of steps holds each sample to the next one's x")
+{
+    const std::vector<double> values{1.0, 3.0, 2.0, 2.0, std::nan(""), 4.0, 1.0};
+    plotcore::Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), static_cast<long long>(values.size()), "steps");
+    plotcore::FigureSettings settings = figure.settings();
+    settings.markers = true;
+    figure.setSettings(settings);
+    const plotcore::Scene straight = figure.scene();
+    CHECK(figure.state().find("\"steps\"") == std::string::npos);
+    plotcore::LineSettings line = figure.lineSettings(0);
+    line.steps = true;
+    figure.setLineSettings(0, line);
+    const plotcore::Scene scene = figure.scene();
+    REQUIRE(scene.lines.size() == 1);
+    const plotcore::DrawnLine& drawn = scene.lines[0];
+    // Two runs, the gap between them; level and then upright, all along.
+    REQUIRE(drawn.runs.size() == 2);
+    // 1, corner, 3, corner, 2, 2, and held to the missing one.
+    CHECK(drawn.runs[0].size() == 7);
+    CHECK(std::abs(drawn.values[0].back().x() - 4.0) < 1e-9);
+    CHECK(std::abs(drawn.values[0].back().y() - 2.0) < 1e-9);
+    CHECK(drawn.runs[1].size() == 3);
+    for (const auto& run : drawn.runs) {
+        for (std::size_t i = 0; i + 1 < run.size(); ++i) {
+            CHECK((run[i].x() == run[i + 1].x() || run[i].y() == run[i + 1].y()));
+        }
+    }
+    // The first corner is at the second sample's x and the first one's value.
+    REQUIRE(drawn.values.size() == 2);
+    CHECK(std::abs(drawn.values[0][1].x() - 1.0) < 1e-9);
+    CHECK(std::abs(drawn.values[0][1].y() - 1.0) < 1e-9);
+    // The markers are the samples', and so is the picking: the corner is no
+    // sample.
+    CHECK(drawn.markers.size() == straight.lines[0].markers.size());
+    const std::optional<plotcore::Point> corner = figure.pixelAt(1.0, 1.0, 0);
+    REQUIRE(corner.has_value());
+    CHECK(figure.lineAt(corner->x(), corner->y(), 5.0) == -1);
+    figure.hover(corner->x() + 3.0, corner->y());
+    const plotcore::Scene read = figure.scene();
+    REQUIRE(read.reading.valid);
+    CHECK(read.reading.y == 3.0);
+    // A sample alone between two missing ones is a tread, and marked once.
+    const std::vector<double> lone{std::nan(""), 2.0, std::nan(""), 1.0, 1.5};
+    plotcore::Figure alone;
+    alone.setSize(800, 400, 1.0);
+    alone.plot().addLine(lone.data(), static_cast<long long>(lone.size()), "lone");
+    alone.setSettings(settings);
+    alone.setLineSettings(0, line);
+    const plotcore::Scene treads = alone.scene();
+    REQUIRE(treads.lines[0].values.size() == 2);
+    REQUIRE(treads.lines[0].values[0].size() == 2);
+    CHECK(std::abs(treads.lines[0].values[0][0].x() - 1.0) < 1e-9);
+    CHECK(std::abs(treads.lines[0].values[0][1].x() - 2.0) < 1e-9);
+    CHECK(treads.lines[0].markers.size() == 3);
+    // Written into the view, and read back.
+    plotcore::Figure other;
+    other.plot().addLine(values.data(), static_cast<long long>(values.size()), "steps");
+    REQUIRE(other.restore(figure.state()));
+    CHECK(other.lineSettings(0).steps);
+
+    // A window between two samples is fitted to what is held through it.
+    const std::vector<double> sparse{5.0, 50.0, 6.0};
+    plotcore::Figure held;
+    held.setSize(800, 400, 1.0);
+    held.plot().addLine(sparse.data(), 3, "sparse");
+    plotcore::LineSettings stepped;
+    stepped.steps = true;
+    held.setLineSettings(0, stepped);
+    held.setXView(1.2, 2.1);
+    const plotcore::Scene fitted = held.scene();
+    CHECK(fitted.y.high > 50.0);
+    CHECK(fitted.y.low < 6.0);
+}
+
+TEST_CASE("a stated window is shown as stated, once the host asks for that")
+{
+    std::vector<double> values(1000);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = std::sin(0.01 * static_cast<double>(i));
+    }
+    plotcore::Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), static_cast<long long>(values.size()), "line");
+    // Clipped, as it is by default: never wider than the axis, nor off it.
+    figure.setXView(-2000.0, 5000.0);
+    CHECK(figure.scene().x.high < 2000.0);
+    CHECK(figure.state().find("viewAsStated") == std::string::npos);
+
+    plotcore::FigureSettings settings = figure.settings();
+    settings.viewAsStated = true;
+    figure.setSettings(settings);
+    const double windows[][2] = {{-2000.0, 5000.0}, {950.0, 1900.0}, {4000.0, 4100.0}, {1.0, 1.5}};
+    for (const auto& window : windows) {
+        CAPTURE(window[0], window[1]);
+        figure.setXView(window[0], window[1]);
+        const plotcore::Scene scene = figure.scene();
+        CHECK(std::abs(scene.x.low - window[0]) < 1e-6);
+        CHECK(std::abs(scene.x.high - window[1]) < 1e-6);
+        // Written down and read back as it is.
+        plotcore::Figure other;
+        other.setSize(800, 400, 1.0);
+        other.plot().addLine(values.data(), static_cast<long long>(values.size()), "line");
+        REQUIRE(other.restore(figure.state()));
+        CHECK(std::abs(other.scene().x.low - window[0]) < 1e-6);
+        CHECK(std::abs(other.scene().x.high - window[1]) < 1e-6);
+    }
+    // A gesture is clipped all the same: the wheel out stops at the axis.
+    figure.setXView(400.0, 500.0);
+    figure.wheel(400, 200, -120.0 * 60, {});
+    const plotcore::Scene out = figure.scene();
+    CHECK(out.x.high - out.x.low < 1100.0);
+}
+
+TEST_CASE("a host's ground is the figure's, and the pane's may be another")
+{
+    const std::vector<double> values{1.0, 2.0, 3.0};
+    plotcore::Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), 3, "line");
+    const plotcore::Scene before = figure.scene();
+    CHECK(figure.state().find("groundColour") == std::string::npos);
+    plotcore::FigureSettings settings = figure.settings();
+    settings.groundColour = plotcore::Rgba::of(0.1, 0.2, 0.3, 1.0);
+    settings.paneColour = plotcore::Rgba::of(0.0, 0.0, 0.4, 1.0);
+    figure.setSettings(settings);
+    const plotcore::Scene scene = figure.scene();
+    CHECK(scene.ground == *settings.groundColour);
+    REQUIRE(scene.under.size() == before.under.size() + 1);
+    const plotcore::Mark& pane = scene.under.front();
+    CHECK(pane.kind == plotcore::Mark::Kind::Box);
+    CHECK(pane.fill == *settings.paneColour);
+    CHECK(pane.from.x() == scene.area.x);
+    CHECK(pane.to.x() == scene.area.x + scene.area.width);
+    // Not on a page.
+    settings.paper = true;
+    figure.setSettings(settings);
+    CHECK(figure.scene().under.size() == before.under.size());
+    settings.paper = false;
+    figure.setSettings(settings);
+    plotcore::Figure other;
+    REQUIRE(other.restore(figure.state()));
+    CHECK(other.settings().paneColour.has_value());
+    CHECK(other.settings().groundColour.has_value());
+}

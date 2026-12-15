@@ -172,7 +172,8 @@ class _Named:
         elif _is_colour(value) or (value is None and line is None):
             if line is not None:
                 raise KeyError("a line's colour is Line.colour")
-            # None is a colour cleared: colourMissing's faint ink.
+            # None is a colour cleared: colourMissing's faint ink, groundColour's
+            # and paneColour's ground of the theme.
             colour = _native.Rgba(0.0, 0.0, 0.0, -1.0) if value is None else _rgba(value)
             _check(_lib.plotcore_set_colour(handle, key, colour))
         else:
@@ -776,6 +777,30 @@ class Figure:
         _check(_lib.plotcore_set_ticks(self._handle, int(index), _pointer(array), said,
                                        array.size))
         self._ticks["xy"[int(index)]] = (array.tolist(), list(labels)) if array.size else None
+
+    def ticks_between(self, axis, low: float, high: float, extent: float) -> list:
+        """What axis "x" or "y" of this figure would be numbered at if it ran
+        `low` to `high` over `extent` pixels, as (value, text) pairs: for a
+        host that draws a second axis beside the figure and wants the two
+        ruled and written alike."""
+        index = int({"x": 0, "y": 1}.get(axis, axis))
+        count = ctypes.c_int64()
+        _check(_lib.plotcore_ticks_between(self._handle, index, low, high, extent, None, 0,
+                                           ctypes.byref(count)))
+        values = np.zeros(count.value, dtype=np.float64)
+        _check(_lib.plotcore_ticks_between(self._handle, index, low, high, extent,
+                                           _pointer(values), count.value, None))
+        return [(float(value), _copied(
+            lambda b, c, n, tick=tick: _lib.plotcore_tick_text(
+                self._handle, index, low, high, extent, tick, b, c, n)))
+                for tick, value in enumerate(values)]
+
+    def axis_text(self, axis, value: float, low: float, high: float) -> str:
+        """`value` as an axis running `low` to `high` writes one between its
+        ticks."""
+        index = int({"x": 0, "y": 1}.get(axis, axis))
+        return _copied(lambda b, c, n: _lib.plotcore_axis_text(
+            self._handle, index, value, low, high, b, c, n))
 
     # --- references, in the data's units ---------------------------------------
 

@@ -337,6 +337,13 @@ private:
     void foldSummary(Line& line) const;
     void foldCloser(Line& line) const;
     [[nodiscard]] bool foldLog(Line& line) const;
+    /// Fold the line a pane column at a time, when it is drawn against a time
+    /// base whose elements come so unevenly that buckets of `bucket` of them
+    /// are coarser than the pane; whether it did.
+    [[nodiscard]] bool foldUneven(Line& line, long long bucket) const;
+    /// Fold the line between `edges`, positions ascending, into its fold
+    /// values and their xs: foldColumns, with its `ends`.
+    void foldAt(Line& line, const std::vector<double>& edges, bool ends) const;
     [[nodiscard]] std::vector<BandStation> foldEnvelope(const Line& line,
                                                         const ColumnGrid& grid) const;
 

@@ -607,6 +607,112 @@ TickSet tickValues(double low, double high, bool logarithmic, double base, doubl
     return set;
 }
 
+std::string clockText(double seconds, int decimals, bool trim)
+{
+    if (!std::isfinite(seconds)) {
+        return numberText(seconds);
+    }
+    decimals = std::clamp(decimals, 0, 9);
+    // Rounded before it is taken apart, so that 59.96 to one decimal is a
+    // minute and not 60.0 seconds.
+    const double scale = std::pow(10.0, decimals);
+    const double whole = std::abs(seconds) * scale;
+    const double rounded =
+        whole < 9007199254740992.0 ? std::round(whole) / scale : std::abs(seconds);
+    const double minutes = std::floor(rounded / 60.0);
+    const double hours = std::floor(minutes / 60.0);
+    const auto two = [](double value) {
+        const std::string text = toFixed(value, 0);
+        return text.size() < 2 ? "0" + text : text;
+    };
+    std::string second = toFixed(std::max(rounded - minutes * 60.0, 0.0), decimals);
+    if (second.find('.') == 1 || (decimals == 0 && second.size() == 1)) {
+        second.insert(second.begin(), '0');
+    }
+    if (trim && second.find('.') != std::string::npos) {
+        second = trimmed(second);
+    }
+    std::string text;
+    if (hours > 0.0) {
+        text = two(hours) + ":";
+    }
+    if (minutes > 0.0) {
+        text += two(minutes - hours * 60.0) + ":";
+    }
+    return (seconds < 0.0 && rounded > 0.0 ? "-" : "") + text + second;
+}
+
+double clockStep(double span, double target)
+{
+    if (!(span > 0.0)) {
+        return 0.0;
+    }
+    const double raw = span / std::max(1.0, target);
+    if (raw <= 0.5) {
+        return niceStep(span, target);
+    }
+    for (const double step : {1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0,
+                              1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0}) {
+        if (raw <= step) {
+            return step;
+        }
+    }
+    constexpr double day = 86400.0;
+    return day * std::max(niceStep(span / day, target), 1.0);
+}
+
+namespace {
+
+/// The decimals that tell one multiple of `step` from the next.
+int clockDecimals(double step)
+{
+    if (!(step > 0.0) || step >= 1.0) {
+        return 0;
+    }
+    return static_cast<int>(std::clamp(std::ceil(-std::log10(step) - 1e-9), 0.0, 9.0));
+}
+
+} // namespace
+
+TickSet clockTicks(double low, double high, double extent, bool vertical, const TickStyle& style)
+{
+    TickSet set;
+    double step = clockStep(high - low, style.target);
+    if (!vertical && step > 0.0) {
+        // A clock is longer than most numbers, and a long recording's is
+        // eight characters before its fraction. The widest is at an end; a
+        // digit is some six tenths of the face across, and two labels need a
+        // character and a half between them.
+        for (double target = style.target; target > 2.0; target -= 1.0) {
+            step = clockStep(high - low, target);
+            const int decimals = clockDecimals(step);
+            const auto longest =
+                std::max(clockText(low, decimals).size(), clockText(high, decimals).size());
+            const double room = (static_cast<double>(longest) + 1.5) * 0.6 * style.fontPixels;
+            if (extent / room >= (high - low) / step) {
+                break;
+            }
+        }
+    }
+    const int decimals = clockDecimals(step);
+    set.values = ticksBetween(low, high, step);
+    for (const double v : set.values) {
+        const std::string text = clockText(v, decimals);
+        set.texts.push_back(TickLabel{text, "", text});
+    }
+    set.ticks = set.values;
+    return set;
+}
+
+std::string clockLabel(double value, double low, double high)
+{
+    // Two decimals past what its ticks need, as a value between them does.
+    const double step = clockStep(std::abs(high - low), 8.0);
+    const int decimals =
+        step >= 60.0 ? 0 : std::min(clockDecimals(step) + (step < 10.0 ? 2 : 1), 9);
+    return clockText(value, decimals);
+}
+
 // Whether `value` is one of `values`, to within what two ways of
 // computing one number can differ by.
 bool holds(const std::vector<double>& values, double value)

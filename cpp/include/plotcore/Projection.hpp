@@ -204,6 +204,11 @@ struct PlotLine
     /// axis and keeps its scale: its window is a share of the common one in
     /// the common one's positions.
     bool ownYLog = false;
+    /// Whether each sample's value is held to the next one's x (stepRuns). A
+    /// run that ends at a missing sample then reaches that sample's x, and a
+    /// sample alone between two missing ones is a tread rather than nothing.
+    /// For a line of samples: a summary has no next sample to say.
+    bool steps = false;
 };
 
 /// One closer look at a line: an aligned run of it, to be summarised at a
@@ -249,6 +254,10 @@ struct PlotWindow
         return static_cast<double>(first) <= low && static_cast<double>(first + span) >= high;
     }
 };
+
+/// The bucket that puts `buckets` of them across twice a window of `low`..`high`
+/// elements: a power of two, at least one. What windowFor sizes its run by.
+[[nodiscard]] long long bucketFor(double low, double high, long long buckets);
 
 /// The closer look at `low`..`high` of a line of `length` elements, given a
 /// budget of `buckets` buckets -- or nothing when the whole-line summary is
@@ -552,6 +561,9 @@ struct PlotRun
 {
     int first = 0;
     int count = 0;
+    /// The last point is where the sample before it was held to
+    /// (PlotLine::steps) and no sample itself: drawn, and never marked.
+    bool held = false;
 };
 
 /// What projecting one line produced.
@@ -623,6 +635,12 @@ struct PlotProjected
 ///
 PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const PlotView& view,
                           std::vector<Point>& points, std::vector<PlotRun>& runs);
+
+/// `runs` of `points` as staircases: each point's y held to the next one's x,
+/// with a corner there. The points of a run are as projectLine placed them,
+/// upright, in the order of the line; a corner is added only between two that
+/// differ in both, so no segment has no length.
+void stepRuns(std::vector<Point>& points, std::vector<PlotRun>& runs);
 
 /// The sample a crosshair snaps to: which line, its value and x, and where it
 /// was drawn on the pane.

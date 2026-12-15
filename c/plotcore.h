@@ -704,6 +704,12 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           colours.reversed colours.custom
  *           pointGestures colourReversed colourLog colourBar
  *           viewGestures xAxis yAxis pointClicks pointLabels
+ *           viewAsStated (off until set: a window stated with
+ *           plotcore_set_view or plotcore_set_x_view is shown as stated,
+ *           past the lines and wider than them, rather than clipped to what
+ *           a gesture can reach)
+ *           xClock (off until set: x is seconds, numbered and read as
+ *           hh:mm:ss and a fraction, what is nought at the front left out)
  *   number  gridStepX gridStepY xLogBase yLogBase highlighted colours.from
  *           colours.to
  *           focusLine focusElement (an element ringed over everything; -1
@@ -726,10 +732,16 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           colourMissing (what a NaN value is drawn in; an alpha below 0,
  *           as it is until set, for the faint ink, and an alpha of 0 for
  *           nothing)
+ *           groundColour paneColour (the figure's ground and the pane's where
+ *           it is another; an alpha below 0, as each is until set, for the
+ *           theme's and the figure's)
  *
  * One line:
  *   bool    visible ownAxis axisFixed pickable legend emphasised
  *   bool    markerFilled colourByValue
+ *           steps (off until set: a staircase, each sample's value held to
+ *           the next sample's x; the samples are still what is marked, read
+ *           and picked)
  *   number  scale shift width (0: the style's lineWidth)
  *           markerSize (0: the style's markerSize)
  *           colourValue (its value on the colour axis, while colourByValue;
@@ -833,6 +845,25 @@ PLOTCORE_API plotcore_status plotcore_set_text_measure(plotcore_figure* figure,
 PLOTCORE_API plotcore_status plotcore_set_ticks(plotcore_figure* figure, int32_t axis,
                                                 const double* values, const char* const* labels,
                                                 int64_t count);
+
+/* What axis 0 (x) or 1 (y) of this figure would be numbered at if it ran `low`
+ * to `high` over `extent` pixels, by the figure's own scale, style and rules:
+ * for a host that draws a second axis beside the figure -- an overview of all
+ * of x under a pane that shows some of it -- and wants the two ruled and
+ * written alike. Up to `capacity` values are copied; `count` (or null) is how
+ * many there are. plotcore_tick_text is what the tick numbered `tick` from 0 of
+ * them is written as, and plotcore_axis_text what a value between them is. */
+PLOTCORE_API plotcore_status plotcore_ticks_between(const plotcore_figure* figure, int32_t axis,
+                                                    double low, double high, double extent,
+                                                    double* values, int64_t capacity,
+                                                    int64_t* count);
+PLOTCORE_API plotcore_status plotcore_tick_text(const plotcore_figure* figure, int32_t axis,
+                                                double low, double high, double extent,
+                                                int64_t tick, char* buffer, int64_t capacity,
+                                                int64_t* length);
+PLOTCORE_API plotcore_status plotcore_axis_text(const plotcore_figure* figure, int32_t axis,
+                                                double value, double low, double high, char* buffer,
+                                                int64_t capacity, int64_t* length);
 
 /* --- references, in the data's units -------------------------------------------------------- */
 

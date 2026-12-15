@@ -431,3 +431,185 @@ TEST_CASE("a time base read at a stride is drawn as the whole one is, and exactl
     CHECK(same(sample->x(), time[3]));
     CHECK(calls == callsLog + 1);
 }
+
+namespace {
+
+/// How far, in pixels, the sample (x, y) lies from the stroke of `line`.
+double offStroke(const DrawnLine& line, Point at)
+{
+    double nearest = std::numeric_limits<double>::infinity();
+    for (const auto& run : line.runs) {
+        for (std::size_t i = 0; i + 1 < run.size(); ++i) {
+            const double dx = run[i + 1].x() - run[i].x();
+            const double dy = run[i + 1].y() - run[i].y();
+            const double length = dx * dx + dy * dy;
+            const double t =
+                length > 0.0
+                    ? std::clamp(((at.x() - run[i].x()) * dx + (at.y() - run[i].y()) * dy) / length,
+                                 0.0, 1.0)
+                    : 0.0;
+            nearest = std::min(
+                nearest, std::hypot(at.x() - run[i].x() - t * dx, at.y() - run[i].y() - t * dy));
+        }
+    }
+    return nearest;
+}
+
+/// The furthest any sample in view lies from the stroke.
+double furthestOff(Figure& figure, const std::vector<double>& time,
+                   const std::vector<double>& values)
+{
+    const Scene scene = figure.scene();
+    REQUIRE(scene.lines.size() == 1);
+    double worst = 0.0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (time[i] < scene.x.low || time[i] > scene.x.high || std::isnan(values[i])) {
+            continue;
+        }
+        const std::optional<Point> at = figure.pixelAt(time[i], values[i], 0);
+        REQUIRE(at.has_value());
+        worst = std::max(worst, offStroke(scene.lines[0], *at));
+    }
+    return worst;
+}
+
+/// Noise that a bucket of more than one sample cannot stand in for.
+std::vector<double> jagged(std::size_t count)
+{
+    std::vector<double> out(count);
+    unsigned state = 11;
+    for (auto& v : out) {
+        state = state * 1103515245U + 12345U;
+        v = static_cast<double>((state >> 16) & 0xffU);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("a line of little more than an element a column is drawn sample for sample zoomed in")
+{
+    // Between one and two elements a column the summary is two elements a
+    // bucket, and no run shorter than the line is finer: the line itself is.
+    for (const bool timed : {false, true}) {
+        for (const std::size_t count : {700U, 1100U, 1400U, 2600U, 5000U}) {
+            CAPTURE(timed, count);
+            const std::vector<double> values = jagged(count);
+            std::vector<double> time(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                time[i] = 0.01 * static_cast<double>(i);
+            }
+            Figure figure;
+            figure.setSize(800, 400, 1.0);
+            figure.plot().addLine(values.data(), static_cast<long long>(count), "line");
+            if (timed) {
+                figure.plot().setTime(time.data(), static_cast<long long>(count));
+            }
+            else {
+                figure.plot().setIndexAxis(0.0, 0.01);
+            }
+            const double end = time.back();
+            // At under a sample a column, every sample is a vertex.
+            const double span = std::min(0.9, 600.0 / static_cast<double>(count));
+            figure.setXView(0.05 * end, (0.05 + span) * end);
+            CHECK(furthestOff(figure, time, values) < 0.01);
+        }
+    }
+}
+
+TEST_CASE("a time base that stops is drawn up to its stop as finely as the pane")
+{
+    // A thousand samples and then fifteen thousand at the time the last was
+    // at, as a logger that was left running writes them.
+    const std::size_t moving = 1000;
+    const std::size_t count = 16000;
+    std::vector<double> values = jagged(count);
+    std::vector<double> time(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        time[i] = 0.01 * static_cast<double>(std::min(i, moving));
+    }
+    std::fill(values.begin() + moving, values.end(), values[moving]);
+    Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), static_cast<long long>(count), "line");
+    figure.plot().setTime(time.data(), static_cast<long long>(count));
+    // The view short of the stop, and reaching past it.
+    for (const double high : {9.0, 10.0, 12.0}) {
+        CAPTURE(high);
+        figure.setXView(7.0, high);
+        CHECK(furthestOff(figure, time, values) < 0.01);
+    }
+    // And the other way round: descending, the stop at the left.
+    std::vector<double> back(time);
+    for (double& t : back) {
+        t = -t;
+    }
+    figure.plot().setTime(back.data(), static_cast<long long>(count));
+    figure.setXView(-12.0, -7.0);
+    CHECK(furthestOff(figure, back, values) < 0.01);
+}
+
+TEST_CASE("the slow stretch of a time base is drawn as finely as the pane beside a fast one")
+{
+    std::vector<double> time;
+    for (int i = 0; i < 200000; ++i) {
+        time.push_back(1e-5 * i);
+    }
+    const std::size_t slow = time.size();
+    for (int i = 0; i < 300; ++i) {
+        time.push_back(2.0 + 0.02 * i);
+    }
+    const std::vector<double> values = jagged(time.size());
+    Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), static_cast<long long>(values.size()), "line");
+    figure.plot().setTime(time.data(), static_cast<long long>(time.size()));
+    const Scene scene = figure.scene();
+    REQUIRE(scene.lines.size() == 1);
+    double worst = 0.0;
+    for (std::size_t i = slow; i < time.size(); ++i) {
+        worst = std::max(worst, offStroke(scene.lines[0], *figure.pixelAt(time[i], values[i], 0)));
+    }
+    // Within a column: its first sample shares one with the last fast ones.
+    CHECK(worst < 1.0);
+    // A pan of the same width folds onto the same columns: what is drawn of
+    // the slow stretch does not move against its samples.
+    figure.setXView(1.5, 6.0);
+    figure.setXView(1.7, 6.2);
+    CHECK(furthestOff(figure, time, values) < 1.5);
+}
+
+TEST_CASE("the stroke across a pause leaves from the last sample before it")
+{
+    std::vector<double> time;
+    std::vector<double> values;
+    // A burst whose last value is neither of its extremes, a pause, a burst.
+    for (int burst = 0; burst < 5; ++burst) {
+        for (int i = 0; i < 20000; ++i) {
+            time.push_back(10.0 * burst + 1e-7 * i);
+            values.push_back(i % 3 == 0 ? -5.0 : i % 3 == 1 ? 9.0 : 2.0);
+        }
+        time.push_back(10.0 * burst + 1e-7 * 20000);
+        values.push_back(1.0 + burst);
+    }
+    for (const bool steps : {false, true}) {
+        CAPTURE(steps);
+        Figure figure;
+        figure.setSize(800, 400, 1.0);
+        figure.plot().addLine(values.data(), static_cast<long long>(values.size()), "line");
+        figure.plot().setTime(time.data(), static_cast<long long>(time.size()));
+        LineSettings line = figure.lineSettings(0);
+        line.steps = steps;
+        figure.setLineSettings(0, line);
+        const Scene scene = figure.scene();
+        REQUIRE(scene.lines.size() == 1);
+        for (int burst = 0; burst < 4; ++burst) {
+            // Half way over the pause: held, or on the chord to the next
+            // burst's first sample.
+            const double held = 1.0 + burst;
+            const double value = steps ? held : (held - 5.0) / 2.0;
+            const Point at = *figure.pixelAt(10.0 * burst + 5.0, value, 0);
+            CHECK(offStroke(scene.lines[0], at) < 0.5);
+        }
+    }
+}
