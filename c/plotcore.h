@@ -735,6 +735,10 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           groundColour paneColour (the figure's ground and the pane's where
  *           it is another; an alpha below 0, as each is until set, for the
  *           theme's and the figure's)
+ *           bandFillColour bandEdgeColour readoutGroundColour
+ *           readoutInkColour (the band a drag draws, and the band's numbers
+ *           and the reading with the ground they are on; an alpha below 0, as
+ *           each is until set, for the theme's)
  *
  * One line:
  *   bool    visible ownAxis axisFixed pickable legend emphasised

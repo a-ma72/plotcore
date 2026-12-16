@@ -173,7 +173,8 @@ class _Named:
             if line is not None:
                 raise KeyError("a line's colour is Line.colour")
             # None is a colour cleared: colourMissing's faint ink, groundColour's
-            # and paneColour's ground of the theme.
+            # and paneColour's ground of the theme, the band's and the readout's
+            # colours of it.
             colour = _native.Rgba(0.0, 0.0, 0.0, -1.0) if value is None else _rgba(value)
             _check(_lib.plotcore_set_colour(handle, key, colour))
         else:

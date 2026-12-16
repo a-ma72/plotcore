@@ -7430,3 +7430,69 @@ TEST_CASE("a host's ground is the figure's, and the pane's may be another")
     CHECK(other.settings().paneColour.has_value());
     CHECK(other.settings().groundColour.has_value());
 }
+
+TEST_CASE("a host's colours are the band's and the readout's, and not on a page")
+{
+    using plotcore::Mark;
+    using plotcore::Rgba;
+    const std::vector<double> values{1.0, 3.0, 2.0, 4.0};
+    plotcore::Figure figure;
+    figure.setSize(800, 400, 1.0);
+    figure.plot().addLine(values.data(), 4, "line");
+    const auto boxes = [](const plotcore::Scene& scene, const Rgba& fill) {
+        return std::count_if(scene.over.begin(), scene.over.end(), [&](const Mark& mark) {
+            return mark.kind == Mark::Kind::Box && mark.fill == fill;
+        });
+    };
+    const auto texts = [](const plotcore::Scene& scene, const Rgba& ink) {
+        return std::count_if(scene.over.begin(), scene.over.end(), [&](const Mark& mark) {
+            return mark.kind == Mark::Kind::Text && mark.text.colour == ink;
+        });
+    };
+    const plotcore::PaneRect a = figure.scene().area;
+    figure.press(a.x + 100.0, a.y + 80.0, plotcore::Button::Right, {});
+    figure.move(a.x + 400.0, a.y + 240.0, {});
+    const plotcore::Scene before = figure.scene();
+    REQUIRE(before.band.has_value());
+    REQUIRE_FALSE(before.bandLabels.empty());
+    CHECK(figure.state().find("bandFillColour") == std::string::npos);
+    CHECK(figure.state().find("readoutInkColour") == std::string::npos);
+
+    const Rgba fill = Rgba::of(0.1, 0.2, 0.9, 0.2);
+    const Rgba edge = Rgba::of(0.1, 0.2, 0.9, 1.0);
+    const Rgba ground = Rgba::of(0.9, 0.8, 0.7, 1.0);
+    const Rgba ink = Rgba::of(0.2, 0.1, 0.0, 1.0);
+    plotcore::FigureSettings settings = figure.settings();
+    settings.bandFillColour = fill;
+    settings.bandEdgeColour = edge;
+    settings.readoutGroundColour = ground;
+    settings.readoutInkColour = ink;
+    figure.setSettings(settings);
+    const plotcore::Scene scene = figure.scene();
+    REQUIRE(scene.band.has_value());
+    CHECK(scene.chrome.bandFill == fill);
+    const auto band = std::find_if(scene.over.begin(), scene.over.end(), [&](const Mark& mark) {
+        return mark.kind == Mark::Kind::Box && mark.fill == fill;
+    });
+    REQUIRE(band != scene.over.end());
+    CHECK(band->stroke == edge);
+    const auto labels = static_cast<std::ptrdiff_t>(scene.bandLabels.size());
+    CHECK(boxes(scene, ground) >= labels);
+    CHECK(texts(scene, ink) >= labels);
+    // The reading is on the same ground, and the legend keeps the veil.
+    CHECK(scene.chrome.veil == before.chrome.veil);
+
+    settings.paper = true;
+    figure.setSettings(settings);
+    const plotcore::Scene page = figure.scene();
+    CHECK(boxes(page, fill) == 0);
+    CHECK(boxes(page, ground) == 0);
+    settings.paper = false;
+    figure.setSettings(settings);
+    plotcore::Figure other;
+    REQUIRE(other.restore(figure.state()));
+    CHECK(other.settings().bandFillColour.has_value());
+    CHECK(other.settings().bandEdgeColour.has_value());
+    CHECK(other.settings().readoutGroundColour.has_value());
+    CHECK(other.settings().readoutInkColour.has_value());
+}

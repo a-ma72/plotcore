@@ -822,3 +822,14 @@ def test_steps_the_stated_view_and_a_host_s_ground():
     assert figure.settings["paneColour"] == pytest.approx((0.2, 0.2, 0.2, 1.0))
     figure.settings["paneColour"] = None
     assert figure.settings["paneColour"] is None
+
+
+@pytest.mark.parametrize("name", ["bandFillColour", "bandEdgeColour", "readoutGroundColour",
+                                  "readoutInkColour"])
+def test_the_band_and_the_readout_take_a_host_s_colours(name):
+    figure = figure_of([1.0, 3.0, 2.0], height=400)
+    assert figure.settings[name] is None
+    figure.settings[name] = (0.2, 0.4, 0.6, 0.5)
+    assert figure.settings[name] == pytest.approx((0.2, 0.4, 0.6, 0.5))
+    figure.settings[name] = None
+    assert figure.settings[name] is None

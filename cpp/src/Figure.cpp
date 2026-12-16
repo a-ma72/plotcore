@@ -2127,6 +2127,39 @@ std::vector<PointRef> Figure::pointsIn(double px0, double py0, double px1, doubl
     return found;
 }
 
+namespace {
+
+/// The colours a host may put in the place of the chrome's, by the names they
+/// have in a view's state. Written there only once set, so that a view saved by
+/// a host that has no use for them is the view it always was.
+constexpr std::pair<const char*, std::optional<Rgba> FigureSettings::*> kHostColours[] = {
+    {"groundColour", &FigureSettings::groundColour},
+    {"paneColour", &FigureSettings::paneColour},
+    {"bandFillColour", &FigureSettings::bandFillColour},
+    {"bandEdgeColour", &FigureSettings::bandEdgeColour},
+    {"readoutGroundColour", &FigureSettings::readoutGroundColour},
+    {"readoutInkColour", &FigureSettings::readoutInkColour},
+};
+
+/// What is said in the pane is written in, and on: the veil and the text every
+/// veil carries, or the host's own.
+struct ReadoutColours
+{
+    Rgba ground;
+    Rgba ink;
+};
+
+ReadoutColours readoutColours(const FigureSettings& settings, const Chrome& chrome)
+{
+    if (settings.paper) {
+        return {chrome.veil, chrome.text};
+    }
+    return {settings.readoutGroundColour.value_or(chrome.veil),
+            settings.readoutInkColour.value_or(chrome.text)};
+}
+
+} // namespace
+
 Scene Figure::compose(const SceneRequest& request)
 {
     const Layout lay = layout();
@@ -2136,6 +2169,10 @@ Scene Figure::compose(const SceneRequest& request)
     const std::optional<Rgba> paneGround = settings_.paper ? std::nullopt : settings_.paneColour;
     if (!settings_.paper && settings_.groundColour.has_value()) {
         chrome.ground = *settings_.groundColour;
+    }
+    if (!settings_.paper) {
+        chrome.bandFill = settings_.bandFillColour.value_or(chrome.bandFill);
+        chrome.bandEdge = settings_.bandEdgeColour.value_or(chrome.bandEdge);
     }
     const SceneOptions& want = request.geometry;
 
@@ -3349,7 +3386,8 @@ Scene Figure::compose(const SceneRequest& request)
             scene.reading.xText + "   y " + scene.reading.yText +
             (scene.reading.valueText.empty() ? std::string() : "   c " + scene.reading.valueText);
         said.role = TextRole::Tick;
-        said.colour = chrome.text;
+        const ReadoutColours colours = readoutColours(settings_, chrome);
+        said.colour = colours.ink;
         const double width = std::ceil(measure_.width(said.text, TextRole::Tick)) + s.gapXS * 2.0;
         const double height = std::ceil(measure_.height(TextRole::Tick)) + s.gapXS * 2.0;
         const PaneRect ground{a.x + s.gapM, a.y + s.gapM, width, height};
@@ -3357,7 +3395,7 @@ Scene Figure::compose(const SceneRequest& request)
         said.across = TextItem::Align::Middle;
         said.down = TextItem::Align::Middle;
         scene.over.push_back(
-            boxed(ground, chrome.veil, clear, 0.0, Mark::Layer::Overlay, s.radius, true));
+            boxed(ground, colours.ground, clear, 0.0, Mark::Layer::Overlay, s.radius, true));
         scene.over.push_back(written(std::move(said), Mark::Layer::Overlay, true));
     }
 
@@ -3477,7 +3515,8 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
     // are the subtraction between them, and the subtraction is what a crowded
     // pane can afford to lose.
     const FigureStyle& s = style_;
-    const Chrome chrome = chromeFor(settings_.dark, settings_.paper);
+    const ReadoutColours colours =
+        readoutColours(settings_, chromeFor(settings_.dark, settings_.paper));
     const PaneRect& a = lay.area;
     const CameraAxis& cx = camera_.x;
     const CameraAxis& cy = camera_.y;
@@ -3677,7 +3716,7 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
         ground.clipped = true;
         ground.from = Point(drawn.x, drawn.y);
         ground.to = Point(drawn.x + drawn.width, drawn.y + drawn.height);
-        ground.fill = chrome.veil;
+        ground.fill = colours.ground;
         ground.stroke = Rgba::of(0.0, 0.0, 0.0, 0.0);
         ground.radius = s.radius;
         scene.over.push_back(ground);
@@ -3690,7 +3729,7 @@ void Figure::bandReadout(Scene& scene, const Layout& lay) const
         text.text.across = TextItem::Align::Middle;
         text.text.down = TextItem::Align::Middle;
         text.text.role = TextRole::Tick;
-        text.text.colour = chrome.text;
+        text.text.colour = colours.ink;
         text.text.turn = label.turn;
         text.text.raise = s.exponentRaise;
         text.from = text.text.at;
@@ -4410,11 +4449,10 @@ std::string Figure::state(bool withLines) const
         .set("stacked", Value::of(settings_.stacked));
     // Written only once set, so that a view saved by a host that has no use for
     // them is the view it always was.
-    if (settings_.groundColour.has_value()) {
-        root.set("groundColour", Value::of(hexOf(*settings_.groundColour)));
-    }
-    if (settings_.paneColour.has_value()) {
-        root.set("paneColour", Value::of(hexOf(*settings_.paneColour)));
+    for (const auto& [key, member] : kHostColours) {
+        if ((settings_.*member).has_value()) {
+            root.set(key, Value::of(hexOf(*(settings_.*member))));
+        }
     }
     if (settings_.viewAsStated) {
         root.set("viewAsStated", Value::of(true));
@@ -4540,8 +4578,7 @@ bool Figure::restore(const std::string& text)
     next.paper = root.boolOr("paper", next.paper);
     next.stacked = root.boolOr("stacked", next.stacked);
     // A view without them was written with them unset.
-    for (const auto& [key, member] : {std::pair{"groundColour", &FigureSettings::groundColour},
-                                      std::pair{"paneColour", &FigureSettings::paneColour}}) {
+    for (const auto& [key, member] : kHostColours) {
         const json::Value* found = root.find(key);
         next.*member = found != nullptr && found->kind == json::Value::Kind::String
                            ? std::optional<Rgba>(colourOf(found->text))

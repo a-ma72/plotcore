@@ -1946,9 +1946,11 @@ impl Figure {
         check(unsafe { sys::plotcore_set_text(self.raw(), name.as_ptr(), value.as_ptr()) })
     }
 
-    /// A colour by name. `colourMissing`, `groundColour` and `paneColour` take
-    /// an alpha below 0 for none -- the faint ink, the theme's ground and the
-    /// figure's -- and answer so in `get_colour`.
+    /// A colour by name. `colourMissing`, `groundColour`, `paneColour`,
+    /// `bandFillColour`, `bandEdgeColour`, `readoutGroundColour` and
+    /// `readoutInkColour` take an alpha below 0 for none -- the faint ink, the
+    /// figure's ground for the pane, the theme's for the rest -- and answer so
+    /// in `get_colour`.
     pub fn set_colour(&mut self, name: &str, value: Rgba) -> Result<()> {
         let name = c_string(name)?;
         // SAFETY: plain arguments.
@@ -2937,6 +2939,28 @@ mod tests {
         assert_eq!(scene.ground, ground);
         assert_eq!(scene.under.len(), before + 1);
         assert_eq!(scene.under[0].fill, pane);
+    }
+
+    #[test]
+    fn the_band_and_the_readout_take_a_host_s_colours() {
+        let mut figure = figure_of(&[ramp(40, 0.0, 1.0)]);
+        let names = ["bandFillColour", "bandEdgeColour", "readoutGroundColour", "readoutInkColour"];
+        let colours = [0.1, 0.2, 0.3, 0.4].map(|v| Rgba::new(v, v, v, 1.0));
+        for (name, colour) in names.into_iter().zip(colours) {
+            assert!(figure.get_colour(name).unwrap().alpha < 0.0);
+            figure.set_colour(name, colour).unwrap();
+            assert_eq!(figure.get_colour(name).unwrap(), colour);
+        }
+        let area = figure.scene().unwrap().area;
+        figure.press(area.x + 50.0, area.y + 40.0, Button::Right, Modifiers::NONE).unwrap();
+        figure.move_to(area.x + 250.0, area.y + 160.0, Modifiers::NONE).unwrap();
+        let over = figure.scene().unwrap().over;
+        assert!(over.iter().any(|m| m.fill == colours[0] && m.stroke == colours[1]), "the band");
+        assert!(over.iter().any(|m| m.fill == colours[2]), "the ground of its numbers");
+        assert!(over.iter().any(|m| m.colour == colours[3]), "and the numbers");
+        figure.set_colour(names[0], Rgba::new(0.0, 0.0, 0.0, -1.0)).unwrap();
+        let over = figure.scene().unwrap().over;
+        assert!(!over.iter().any(|m| m.fill == colours[0]), "and the theme's again");
     }
 
     #[test]

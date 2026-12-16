@@ -493,6 +493,16 @@ struct FigureSettings
     /// view's state only once set.
     std::optional<Rgba> groundColour;
     std::optional<Rgba> paneColour;
+    /// The band a drag draws over the pane, its edge, and what is said in the
+    /// pane -- the band's numbers and the reading -- with the ground it is said
+    /// on: the chrome's when unset. A host with a design of its own has a colour
+    /// for a selection and a box for a readout already, and a band in another
+    /// blue beside them reads as another program's. None of them is the
+    /// paper's. Written into a view's state only once set.
+    std::optional<Rgba> bandFillColour;
+    std::optional<Rgba> bandEdgeColour;
+    std::optional<Rgba> readoutGroundColour;
+    std::optional<Rgba> readoutInkColour;
     /// Whether a window the host states (setViewRange, setXView) is shown as
     /// it was stated, as far past the lines and as wide as it was asked for,
     /// rather than clipped to what a gesture can reach: figures that show one

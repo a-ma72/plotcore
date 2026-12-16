@@ -26,9 +26,9 @@
 
 use egui::epaint::{Mesh, TextShape};
 use egui::{
-    Color32, ColorImage, CornerRadius, Event, FontId, MouseWheelUnit, Painter, PointerButton, Pos2,
-    Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui,
-    Vec2,
+    Color32, ColorImage, CornerRadius, Event, FontFamily, FontId, MouseWheelUnit, Painter,
+    PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle,
+    TextureId, TextureOptions, Ui, Vec2,
 };
 use plotcore::{
     Align, Button, Figure, Image, LineKind, Mark, MarkKind, MarkerShape, Modifiers, Rgba, Scene,
@@ -78,7 +78,8 @@ pub struct PlotView {
     last: Option<Scene>,
     held: Option<Button>,
     inside: bool,
-    measured: Option<[f32; ROLES]>,
+    families: [FontFamily; ROLES],
+    measured: Option<[FontId; ROLES]>,
     changed: bool,
     pictures: Pictures,
     selection: u64,
@@ -154,6 +155,7 @@ impl PlotView {
             last: None,
             held: None,
             inside: false,
+            families: std::array::from_fn(|_| FontFamily::Proportional),
             measured: None,
             changed: false,
             pictures: Pictures::default(),
@@ -207,36 +209,48 @@ impl PlotView {
         self.changed
     }
 
-    /// The face a role is set in: egui's proportional font at the figure's
-    /// size for it.
+    /// The face a role is set in: its family, egui's proportional font until
+    /// [`set_family`](Self::set_family) says another, at the figure's size for
+    /// it.
     pub fn font(&self, role: TextRole) -> FontId {
-        FontId::proportional(self.figure.style(role.style_name()).unwrap_or(10.0) as f32)
+        let size = self.figure.style(role.style_name()).unwrap_or(10.0) as f32;
+        FontId::new(size, self.families[role_slot(role)].clone())
     }
 
-    fn sizes(&self) -> [f32; ROLES] {
-        TextRole::ALL.map(|role| self.font(role).size)
+    /// Set a role in another family: numbers in a monospaced one, names in the
+    /// host's own. The exponent of a power on a logarithmic axis is in
+    /// `TickMinor`'s, beside its base in `Tick`'s. egui panics on a family its
+    /// fonts do not have, when it is first written in.
+    pub fn set_family(&mut self, role: TextRole, family: FontFamily) {
+        self.families[role_slot(role)] = family;
     }
 
-    /// Hand plotcore egui's fonts to measure with, again when a size changes.
+    fn fonts(&self) -> [FontId; ROLES] {
+        TextRole::ALL.map(|role| self.font(role))
+    }
+
+    /// Hand plotcore egui's fonts to measure with, again when a size or a
+    /// family changes.
     fn measure_with(&mut self, ctx: &egui::Context) {
-        let sizes = self.sizes();
-        if self.measured == Some(sizes) {
+        let fonts = self.fonts();
+        if self.measured.as_ref() == Some(&fonts) {
             return;
         }
+        let (across, down) = (fonts.clone(), fonts.clone());
         let (wide, tall) = (ctx.clone(), ctx.clone());
         let width =
             Box::new(move |text: &str, role: TextRole| {
-                let font = FontId::proportional(sizes[role_slot(role)]);
+                let font = across[role_slot(role)].clone();
                 f64::from(wide.fonts_mut(|f| {
                     f.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
                 }))
             });
         let height = Box::new(move |role: TextRole| {
-            let font = FontId::proportional(sizes[role_slot(role)]);
-            f64::from(tall.fonts_mut(|f| f.row_height(&font)))
+            let font = &down[role_slot(role)];
+            f64::from(tall.fonts_mut(|f| f.row_height(font)))
         });
         if self.figure.set_text_measure(Some((width, height))).is_ok() {
-            self.measured = Some(sizes);
+            self.measured = Some(fonts);
         }
     }
 
@@ -374,7 +388,7 @@ impl PlotView {
             }
         }
         if let (Some(scene), Some(painted)) = (&self.last, &self.painted) {
-            let fonts = TextRole::ALL.map(|role| self.font(role));
+            let fonts = self.fonts();
             paint_frame(&painter, offset, scene, &fonts, &painted.shapes);
         }
         if let Some(label) = &self.label {
@@ -858,6 +872,33 @@ mod tests {
         assert_eq!(meshes, 1, "the line is plotcore's own triangles");
         // egui measured the numbers: the left gutter is as wide as they are.
         assert!(scene.area.x > 0.0 && scene.texts().next().is_some());
+    }
+
+    #[test]
+    fn a_role_set_in_another_family_is_measured_and_painted_in_it() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[(0..100).map(|i| f64::from(i) * 1111.1).collect()]);
+        frame(&ctx, &mut view, vec![]);
+        let before = view.last_scene().expect("a frame was painted").area.x;
+        let (tick, title) = (view.font(TextRole::Tick), view.font(TextRole::Title));
+        assert_eq!(tick.family, FontFamily::Proportional);
+
+        view.set_family(TextRole::Tick, FontFamily::Monospace);
+        assert_eq!(view.font(TextRole::Tick), FontId::monospace(tick.size));
+        assert_eq!(view.font(TextRole::Title), title, "the other roles keep theirs");
+        let shapes = frame(&ctx, &mut view, vec![]);
+        let after = view.last_scene().expect("a frame was painted").area.x;
+        assert_ne!(before, after, "the gutter is as wide as the numbers are in it");
+        let painted = shapes.iter().any(|clipped| match &clipped.shape {
+            Shape::Text(text) => text
+                .galley
+                .job
+                .sections
+                .iter()
+                .any(|s| s.format.font_id.family == FontFamily::Monospace),
+            _ => false,
+        });
+        assert!(painted, "and the numbers are painted in it");
     }
 
     #[test]

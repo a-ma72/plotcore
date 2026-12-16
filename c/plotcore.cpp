@@ -312,6 +312,10 @@ const Field<std::optional<Rgba> FigureSettings::*> kOptionalColours[] = {
     {"colourMissing", &FigureSettings::colourMissing},
     {"groundColour", &FigureSettings::groundColour},
     {"paneColour", &FigureSettings::paneColour},
+    {"bandFillColour", &FigureSettings::bandFillColour},
+    {"bandEdgeColour", &FigureSettings::bandEdgeColour},
+    {"readoutGroundColour", &FigureSettings::readoutGroundColour},
+    {"readoutInkColour", &FigureSettings::readoutInkColour},
 };
 
 const Field<Rgba LineColours::*> kColours[] = {

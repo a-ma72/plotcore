@@ -269,7 +269,9 @@ gesture is clipped either way), draw a line as a staircase (`steps`: the
 corners are the stroke's, put in by `stepRuns` after the line is projected, so
 the samples are still what is marked, read and picked), and put the figure and
 the pane on grounds of its own (`groundColour`, `paneColour`, the pane's the
-first mark under the lines). An x that is
+first mark under the lines), and the band and what is said in the pane in
+colours of its own (`bandFillColour`, `bandEdgeColour`, `readoutGroundColour`,
+`readoutInkColour`). An x that is
 seconds may be written as a clock (`xClock`: hh:mm:ss and a fraction, at
 `clockStep`'s steps, in the ticks, the reading and the band's corners), and a
 host that draws a second axis beside the figure asks what this one would be
