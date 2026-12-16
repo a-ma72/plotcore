@@ -151,9 +151,10 @@ logLabels(const std::vector<double>& values, double base, const std::vector<doub
 
 // --- an axis of seconds, written as a clock -------------------------------
 
-/// `seconds` as hh:mm:ss and `decimals` of a second, the hours left out while
-/// there are none and the minutes while there are none of either: 01:02:05,
-/// 02:05.5, 05.25. With `trim` the zeros a fraction ends in are left out too.
+/// `seconds` as h:mm:ss and `decimals` of a second, the hours left out while
+/// there are none: 1:02:05, 2:05.5. With no minutes either they are seconds
+/// with their unit: 5.25 s, 0.5 s. With `trim` the zeros a fraction ends in are
+/// left out too.
 [[nodiscard]] std::string clockText(double seconds, int decimals, bool trim = false);
 /// A step a clock is read in, giving roughly `target` of them across `span`
 /// seconds: niceStep's under a second; 1, 2, 5, 10, 15 or 30 seconds or

@@ -626,20 +626,23 @@ std::string clockText(double seconds, int decimals, bool trim)
         return text.size() < 2 ? "0" + text : text;
     };
     std::string second = toFixed(std::max(rounded - minutes * 60.0, 0.0), decimals);
-    if (second.find('.') == 1 || (decimals == 0 && second.size() == 1)) {
-        second.insert(second.begin(), '0');
-    }
     if (trim && second.find('.') != std::string::npos) {
         second = trimmed(second);
     }
-    std::string text;
+    const std::string sign = seconds < 0.0 && rounded > 0.0 ? "-" : "";
+    if (!(minutes > 0.0)) {
+        // Seconds and nothing else: no colon says what they are.
+        return sign + second + " s";
+    }
+    // Two digits of whatever has something before it, and no nought in front
+    // of the first.
+    if (second.find('.') == 1 || second.size() == 1) {
+        second.insert(second.begin(), '0');
+    }
     if (hours > 0.0) {
-        text = two(hours) + ":";
+        return sign + toFixed(hours, 0) + ":" + two(minutes - hours * 60.0) + ":" + second;
     }
-    if (minutes > 0.0) {
-        text += two(minutes - hours * 60.0) + ":";
-    }
-    return (seconds < 0.0 && rounded > 0.0 ? "-" : "") + text + second;
+    return sign + toFixed(minutes, 0) + ":" + second;
 }
 
 double clockStep(double span, double target)

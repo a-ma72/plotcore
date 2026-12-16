@@ -300,20 +300,23 @@ TEST_CASE("only a number above one is a base", "[axes][log]")
 TEST_CASE("an axis of seconds is written as a clock", "[clock]")
 {
     using plotcore::clockText;
-    CHECK(clockText(5.25, 2) == "05.25");
-    CHECK(clockText(0.0, 0) == "00");
-    CHECK(clockText(65.0, 0) == "01:05");
-    CHECK(clockText(3600.0, 0) == "01:00:00");
-    CHECK(clockText(3725.5, 1) == "01:02:05.5");
+    CHECK(clockText(5.25, 2) == "5.25 s");
+    CHECK(clockText(0.0, 0) == "0 s");
+    CHECK(clockText(0.123, 3) == "0.123 s");
+    CHECK(clockText(65.0, 0) == "1:05");
+    CHECK(clockText(605.5, 1) == "10:05.5");
+    CHECK(clockText(3600.0, 0) == "1:00:00");
+    CHECK(clockText(3725.5, 1) == "1:02:05.5");
     CHECK(clockText(360000.0, 0) == "100:00:00");
     // Rounded before it is taken apart: no 60 seconds.
-    CHECK(clockText(59.96, 1) == "01:00.0");
-    CHECK(clockText(3599.999, 2) == "01:00:00.00");
-    CHECK(clockText(-65.5, 1) == "-01:05.5");
-    CHECK(clockText(-0.001, 1) == "00.0");
-    CHECK(clockText(12.5, 6, true) == "12.5");
-    CHECK(clockText(12.0, 6, true) == "12");
-    CHECK(clockText(70.0, 6, true) == "01:10");
+    CHECK(clockText(59.96, 1) == "1:00.0");
+    CHECK(clockText(3599.999, 2) == "1:00:00.00");
+    CHECK(clockText(-65.5, 1) == "-1:05.5");
+    CHECK(clockText(-0.5, 1) == "-0.5 s");
+    CHECK(clockText(-0.001, 1) == "0.0 s");
+    CHECK(clockText(12.5, 6, true) == "12.5 s");
+    CHECK(clockText(12.0, 6, true) == "12 s");
+    CHECK(clockText(70.0, 6, true) == "1:10");
 
     CHECK(plotcore::clockStep(0.8, 8) == Catch::Approx(0.1));
     CHECK(plotcore::clockStep(100.0, 8) == 15.0);

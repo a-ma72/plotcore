@@ -805,9 +805,9 @@ def test_an_overview_is_numbered_as_the_axis_it_is_of():
     figure = plotcore.Figure()
     figure.settings["xClock"] = True
     ticks = figure.ticks_between("x", 0.0, 7200.0, 800.0)
-    assert [text for _, text in ticks[:3]] == ["00", "15:00", "30:00"]
-    assert ticks[4] == (3600.0, "01:00:00")
-    assert figure.axis_text("x", 65.25, 0.0, 4.0) == "01:05.250"
+    assert [text for _, text in ticks[:3]] == ["0 s", "15:00", "30:00"]
+    assert ticks[4] == (3600.0, "1:00:00")
+    assert figure.axis_text("x", 65.25, 0.0, 4.0) == "1:05.250"
     assert figure.ticks_between("x", 1.0, 1.0, 800.0) == []
 
 

@@ -511,8 +511,9 @@ struct FigureSettings
     /// view's state only while on.
     bool viewAsStated = false;
     /// Whether x is seconds and written as a clock: its ticks, its readings and
-    /// a band's corners as hh:mm:ss and a fraction, what is nought at the front
-    /// left out, at the steps a clock is read in (Ticks.hpp, clockTicks). On a
+    /// a band's corners as h:mm:ss and a fraction, what is nought at the front
+    /// left out and what is under a minute in seconds with their unit, at the
+    /// steps a clock is read in (Ticks.hpp, clockTicks). On a
     /// logarithmic x it is not. Written into a view's state only while on.
     bool xClock = false;
 };

@@ -709,7 +709,8 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           past the lines and wider than them, rather than clipped to what
  *           a gesture can reach)
  *           xClock (off until set: x is seconds, numbered and read as
- *           hh:mm:ss and a fraction, what is nought at the front left out)
+ *           h:mm:ss and a fraction, what is nought at the front left out,
+ *           and under a minute as seconds with their unit, 5.25 s)
  *   number  gridStepX gridStepY xLogBase yLogBase highlighted colours.from
  *           colours.to
  *           focusLine focusElement (an element ringed over everything; -1
