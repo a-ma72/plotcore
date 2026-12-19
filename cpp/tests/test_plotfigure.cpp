@@ -7496,3 +7496,282 @@ TEST_CASE("a host's colours are the band's and the readout's, and not on a page"
     CHECK(other.settings().readoutGroundColour.has_value());
     CHECK(other.settings().readoutInkColour.has_value());
 }
+
+TEST_CASE("a line can be coloured by what it is at", "[figure]")
+{
+    const Rgba blue = Rgba::of(0.0, 0.0, 1.0);
+    const Rgba red = Rgba::of(1.0, 0.0, 0.0);
+    const Rgba green = Rgba::of(0.0, 1.0, 0.0);
+    // Up in one segment, and down in one.
+    Figure figure = figureOf({{0.0, 100.0, 0.0}});
+    figure.setViewRange(0.0, 2.0, 0.0, 100.0);
+    const Scene plain = figure.scene();
+    CHECK(figure.state().find("valueColours") == std::string::npos);
+    CHECK(plain.lines[0].shades.empty());
+
+    LineSettings line = figure.lineSettings(0);
+    line.valueColours = {{20.0, blue}, {60.0, green}, {80.0, red}};
+    figure.setLineSettings(0, line);
+    const Scene scene = figure.scene();
+    const DrawnLine& drawn = scene.lines[0];
+    const PaneRect area = scene.area;
+    const auto heightOf = [&](double value) {
+        return area.y + (1.0 - value / 100.0) * area.height;
+    };
+
+    SECTION("at each value's height in its colour, mixed between two, and cut at each")
+    {
+        REQUIRE(drawn.shades.size() == 3);
+        CHECK_FALSE(drawn.shadesAcross);
+        CHECK(drawn.shades[0].at == Approx(heightOf(80.0)));
+        CHECK(drawn.shades[0].colour == red);
+        CHECK(drawn.shades[2].at == Approx(heightOf(20.0)));
+        CHECK(shadeAt(drawn.shades, heightOf(95.0)) == red);
+        CHECK(shadeAt(drawn.shades, heightOf(5.0)) == blue);
+        const Rgba between = shadeAt(drawn.shades, heightOf(40.0));
+        CHECK(between.blue == Approx(0.5));
+        CHECK(between.green == Approx(0.5));
+        // Three samples, and a corner where each of two segments is at one of
+        // the three values.
+        REQUIRE(drawn.runs.size() == 1);
+        REQUIRE(drawn.runs[0].size() == 9);
+        CHECK(drawn.runs[0][1].y() == Approx(heightOf(20.0)));
+        CHECK(drawn.runs[0][1].x() == Approx(area.x + 0.1 * area.width));
+        CHECK(drawn.runs[0][5].y() == Approx(heightOf(80.0)));
+        // Nothing else about it changes.
+        CHECK(drawn.colour == plain.lines[0].colour);
+        CHECK(scene.area.x == plain.area.x);
+        CHECK(scene.area.width == plain.area.width);
+    }
+
+    SECTION("no further than the pane, which is in what is mixed at its edges")
+    {
+        figure.setViewRange(0.0, 2.0, 30.0, 50.0);
+        const Scene close = figure.scene();
+        const std::vector<Shade>& shades = close.lines[0].shades;
+        REQUIRE(shades.size() == 2);
+        CHECK(shades[0].at == Approx(close.area.y));
+        CHECK(shades[0].colour.green == Approx(0.75));
+        CHECK(shades[1].at == Approx(close.area.y + close.area.height));
+        CHECK(shades[1].colour.green == Approx(0.25));
+        figure.setViewRange(0.0, 2.0, 90.0, 95.0);
+        REQUIRE(figure.scene().lines[0].shades.size() == 1);
+        CHECK(figure.scene().lines[0].shades[0].colour == red);
+    }
+
+    SECTION("across a flipped pane")
+    {
+        FigureSettings settings = figure.settings();
+        settings.flipped = true;
+        figure.setSettings(settings);
+        const Scene flipped = figure.scene();
+        const DrawnLine& on = flipped.lines[0];
+        REQUIRE(on.shades.size() == 3);
+        CHECK(on.shadesAcross);
+        CHECK(on.shades[0].colour == blue);
+        CHECK(on.shades[2].colour == red);
+        CHECK(on.shades[0].at < on.shades[1].at);
+        CHECK(on.runs[0].size() == 9);
+    }
+
+    SECTION("on a logarithmic axis, where a value has its place")
+    {
+        FigureSettings settings = figure.settings();
+        settings.yLog = true;
+        figure.setSettings(settings);
+        line.valueColours = {{-5.0, green}, {1.0, blue}, {100.0, red}};
+        figure.setLineSettings(0, line);
+        figure.setViewRange(0.0, 2.0, 1.0, 100.0);
+        const Scene log = figure.scene();
+        const std::vector<Shade>& shades = log.lines[0].shades;
+        REQUIRE(shades.size() == 2);
+        // Ten is as far from one as from a hundred, wherever the view has it.
+        const double up = std::log(10.0 / log.y.low) / std::log(log.y.high / log.y.low);
+        const Rgba ten = shadeAt(shades, log.area.y + (1.0 - up) * log.area.height);
+        CHECK(ten.red == Approx(0.5));
+        CHECK(ten.blue == Approx(0.5));
+    }
+
+    SECTION("each of its marks in the colour it is at")
+    {
+        FigureSettings settings = figure.settings();
+        settings.markers = true;
+        figure.setSettings(settings);
+        const DrawnLine marked = figure.scene().lines[0];
+        REQUIRE(marked.markers.size() == 3);
+        REQUIRE(marked.markerColours.size() == 3);
+        CHECK(marked.markerColours[0] == blue);
+        CHECK(marked.markerColours[1] == red);
+    }
+
+    SECTION("only by values that rise")
+    {
+        line.valueColours = {{20.0, blue}, {20.0, red}};
+        figure.setLineSettings(0, line);
+        CHECK(figure.scene().lines[0].shades.empty());
+        line.valueColours = {{20.0, blue}, {std::numeric_limits<double>::infinity(), red}};
+        figure.setLineSettings(0, line);
+        CHECK(figure.scene().lines[0].shades.empty());
+    }
+
+    SECTION("written into a view and read back")
+    {
+        line.valueBar = true;
+        line.casing = Rgba::of(0.0, 0.0, 0.0, 0.4);
+        line.casingWidth = 0.75;
+        figure.setLineSettings(0, line);
+        Figure other = figureOf({{0.0, 100.0, 0.0}});
+        REQUIRE(other.restore(figure.state()));
+        const LineSettings back = other.lineSettings(0);
+        CHECK(back.valueColours == line.valueColours);
+        CHECK(back.valueBar);
+        CHECK(back.casingWidth == 0.75);
+        CHECK(back.casing.alpha == Approx(0.4).margin(0.01));
+    }
+}
+
+TEST_CASE("a line's colours by value are a bar beside the numbers of its axis", "[figure]")
+{
+    const Rgba blue = Rgba::of(0.0, 0.0, 1.0);
+    const Rgba red = Rgba::of(1.0, 0.0, 0.0);
+    Figure figure = figureOf({ramp(50, 0.0, 2.0), ramp(50, 10.0, 1.0), ramp(50, 0.0, 1.0)});
+    figure.setViewRange(0.0, 49.0, 0.0, 100.0);
+    const Scene plain = figure.scene();
+    const auto boxesLeftOf = [](const Scene& scene, double from, double to) {
+        std::vector<Mark> out;
+        for (const Mark& mark : scene.over) {
+            if (mark.kind == Mark::Kind::Box && mark.fillTo.alpha > 0.0 && mark.from.x() >= from &&
+                mark.to.x() <= to) {
+                out.push_back(mark);
+            }
+        }
+        return out;
+    };
+    const auto numbersRight = [](const Scene& scene) {
+        double right = 0.0;
+        for (const Mark& mark : scene.over) {
+            if (mark.kind == Mark::Kind::Text && mark.text.across == TextItem::Align::End) {
+                right = std::max(right, mark.text.at.x());
+            }
+        }
+        return right;
+    };
+
+    LineSettings line = figure.lineSettings(0);
+    line.valueColours = {{25.0, blue}, {75.0, red}};
+    line.valueBar = true;
+    figure.setLineSettings(0, line);
+    const FigureStyle& style = figure.style();
+
+    SECTION("between the numbers and the pane, as tall as it")
+    {
+        const Scene scene = figure.scene();
+        const double wide = style.valueBarWidth + style.gapXS;
+        CHECK(scene.area.x == Approx(plain.area.x + wide));
+        const std::vector<Mark> bar = boxesLeftOf(scene, 0.0, scene.area.x);
+        REQUIRE(bar.size() == 3);
+        CHECK(bar.front().from.y() == Approx(scene.area.y));
+        CHECK(bar.back().to.y() >= scene.area.y + scene.area.height);
+        // One colour above the highest value, one below the lowest, and from
+        // the one to the other between them, where the axis has those values.
+        CHECK(bar[0].fill == red);
+        CHECK(bar[0].fillTo == red);
+        CHECK(bar[1].from.y() == Approx(scene.area.y + 0.25 * scene.area.height).margin(1.0));
+        CHECK(bar[2].fill == blue);
+        CHECK(numbersRight(scene) == Approx(scene.area.x - style.gapS - wide));
+        CHECK(numbersRight(plain) == Approx(plain.area.x - style.gapS));
+    }
+
+    SECTION("one for lines of the same colours, and one each for others")
+    {
+        figure.setLineSettings(1, line);
+        CHECK(boxesLeftOf(figure.scene(), 0.0, figure.scene().area.x).size() == 3);
+        LineSettings other = line;
+        other.valueColours = {{0.0, red}, {100.0, blue}};
+        figure.setLineSettings(2, other);
+        const Scene scene = figure.scene();
+        CHECK(scene.area.x == Approx(plain.area.x + 2.0 * (style.valueBarWidth + style.gapXS)));
+        CHECK(boxesLeftOf(scene, 0.0, scene.area.x).size() == 4);
+    }
+
+    SECTION("in place of the rule of an axis of its own")
+    {
+        line.ownAxis = true;
+        figure.setLineSettings(0, line);
+        const Scene scene = figure.scene();
+        CHECK(boxesLeftOf(scene, scene.area.x, scene.width).empty());
+        CHECK(boxesLeftOf(scene, 0.0, scene.area.x).size() >= 1);
+        REQUIRE(drawnOf(scene, 0).shades.size() >= 2);
+    }
+
+    SECTION("not where the axis is not numbered")
+    {
+        FigureSettings settings = figure.settings();
+        settings.frame = FrameKind::Bare;
+        figure.setSettings(settings);
+        const Scene bare = figure.scene();
+        CHECK(boxesLeftOf(bare, 0.0, bare.width).empty());
+        CHECK_FALSE(bare.lines[0].shades.empty());
+    }
+}
+
+TEST_CASE("a line drawn as bars is coloured as its stroke is", "[figure]")
+{
+    Figure figure = figureOf({walk(200000)});
+    FigureSettings settings = figure.settings();
+    settings.drawing = LineDrawing::Bars;
+    figure.setSettings(settings);
+    const Scene plain = figure.scene();
+    REQUIRE_FALSE(plain.lines[0].bars.empty());
+    const Span y = plain.lines[0].y;
+    LineSettings line = figure.lineSettings(0);
+    const double third = (y.high - y.low) / 3.0;
+    line.valueColours = {{y.low + third, Rgba::of(0.0, 0.0, 1.0)},
+                         {y.low + 2.0 * third, Rgba::of(1.0, 0.0, 0.0)}};
+    figure.setLineSettings(0, line);
+    const Scene scene = figure.scene();
+    const DrawnLine& drawn = scene.lines[0];
+    REQUIRE(drawn.shades.size() == 2);
+    const auto covered = [](const std::vector<Point>& bars) {
+        double sum = 0.0;
+        for (std::size_t c = 0; c + 1 < bars.size(); c += 2) {
+            sum += (bars[c + 1].x() - bars[c].x()) * (bars[c + 1].y() - bars[c].y());
+        }
+        return sum;
+    };
+    CHECK(drawn.bars.size() >= plain.lines[0].bars.size());
+    CHECK(covered(drawn.bars) == Approx(covered(plain.lines[0].bars)));
+    // No bar reaches from one side of a change of colour to the other.
+    for (const Shade& shade : drawn.shades) {
+        for (std::size_t c = 0; c + 1 < drawn.bars.size(); c += 2) {
+            const bool over = drawn.bars[c].y() < shade.at - 1.0;
+            const bool under = drawn.bars[c + 1].y() > shade.at + 1.0;
+            REQUIRE_FALSE((over && under));
+        }
+    }
+}
+
+TEST_CASE("an edge around a line is the line again, wider and under it", "[figure]")
+{
+    Figure figure = figureOf({{0.0, 4.0, 1.0}, {3.0, 2.0, 1.0}});
+    LineSettings line = figure.lineSettings(1);
+    line.casing = Rgba::of(1.0, 1.0, 1.0);
+    line.casingWidth = 0.5;
+    line.width = 2.5;
+    figure.setLineSettings(1, line);
+    const Scene scene = figure.scene();
+    REQUIRE(scene.lines.size() == 3);
+    const DrawnLine& edge = scene.lines[1];
+    const DrawnLine& drawn = scene.lines[2];
+    CHECK_FALSE(scene.lines[0].casing);
+    CHECK(edge.casing);
+    CHECK_FALSE(drawn.casing);
+    CHECK(edge.line == 1);
+    CHECK(drawn.line == 1);
+    CHECK(edge.width == Approx(3.5));
+    CHECK(drawn.width == Approx(2.5));
+    CHECK(edge.colour == line.casing);
+    CHECK(edge.runs == drawn.runs);
+    CHECK(edge.markers.empty());
+    CHECK(edge.triangles.size() == drawn.triangles.size());
+}

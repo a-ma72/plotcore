@@ -34,7 +34,7 @@ import numpy as np
 
 try:
     from matplotlib.cm import ScalarMappable
-    from matplotlib.collections import PolyCollection
+    from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.colors import LinearSegmentedColormap, LogNorm, Normalize
     from matplotlib.lines import Line2D
     from matplotlib.markers import MarkerStyle
@@ -170,7 +170,12 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
     entries = {entry.line: entry for entry in scene.legend}
     points = 72.0 / ax.figure.dpi
     area = scene.area
+    edge = None
     for line in scene.lines:
+        if line.casing:
+            # The edge around the line that comes next, drawn on its axes.
+            edge = line
+            continue
         if line.kind == LineKind.GRID:
             # Its image, as a dense scatter's is painted; a map is never
             # anything else. It is the ground, under every area -- a
@@ -230,6 +235,32 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
                                edgecolors="none"),
                 autolim=False,
             )
+        if edge is not None:
+            ex, ey = _joined(edge.values)
+            target.plot(*((ey, ex) if flipped else (ex, ey)), color=edge.colour[:3],
+                        alpha=edge.colour[3], linewidth=edge.width, solid_capstyle="butt")
+            _bars(target, edge, area, flipped)
+            edge = None
+        if len(line.shades):
+            # A colour a height, which matplotlib has no stroke for: pieces so
+            # short that each is as good as one colour.
+            pieces, inks = _shaded(line, area)
+            target.add_collection(
+                LineCollection(pieces[:, :, ::-1] if flipped else pieces, colors=inks,
+                               linewidths=line.width, capstyle="butt", zorder=2),
+                autolim=False,
+            )
+            _bars(target, line, area, flipped)
+            if len(line.markers):
+                at = np.column_stack([(line.markers[:, 0] - area.x) / area.width,
+                                      1.0 - (line.markers[:, 1] - area.y) / area.height])
+                _scattered(target, at[:, 0], at[:, 1], line, line.marker_colours, points,
+                           transform=target.transAxes, zorder=2)
+            if line.line in names:
+                middle = line.shade_colours[len(line.shades) // 2]
+                handles.append(Line2D([], [], color=middle[:3], alpha=middle[3],
+                                      linewidth=line.width, label=names[line.line]))
+            continue
         marker, across, stroked = _marker(line.marker_shape, line.marker_filled,
                                           line.marker_radius, line.marker_edge)
         drawn, = target.plot(
@@ -242,22 +273,7 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
             markerfacecolor="none" if stroked else line.colour[:3],
             markeredgewidth=line.marker_edge * points if stroked else 0.0,
         )
-        if len(line.bar_values):
-            # Filled without antialiasing, because matplotlib's pixels are not
-            # the figure's: the bars are a column of the figure's pane wide and
-            # do not land on Agg's pixels, and two neighbours blended at their
-            # shared edge would each leave it part covered.
-            corners = line.bar_values.reshape(-1, 2, 2)
-            if flipped:
-                corners = corners[:, :, ::-1]
-            x0, y0, x1, y1 = corners[:, 0, 0], corners[:, 0, 1], corners[:, 1, 0], corners[:, 1, 1]
-            polygons = np.stack([np.column_stack([x0, y0]), np.column_stack([x1, y0]),
-                                 np.column_stack([x1, y1]), np.column_stack([x0, y1])], axis=1)
-            target.add_collection(
-                PolyCollection(polygons, facecolors=[line.colour[:3]], alpha=line.colour[3],
-                               edgecolors="none", antialiaseds=False),
-                autolim=False,
-            )
+        _bars(target, line, area, flipped)
         if line.line in names:
             handle = drawn
             # The line is already cut into its dashes, which matplotlib's swatch
@@ -293,6 +309,82 @@ def _paint(figure: Figure, scene: Scene, ax, extra: list) -> None:
                            labelcolor=chrome.ink[:3])
         legend.set_zorder(10)
     _overlay(figure, scene, ax)
+
+
+# How long a piece of a line is, in the figure's pixels, that is drawn in one
+# colour where the line has a colour a height.
+_PIECE = 3.0
+
+
+def _heights(line, area, values: np.ndarray) -> np.ndarray:
+    """Where the figure has these values of `line`: pixels down its pane, or
+    across it where its colours are."""
+    low, high = line.y_low, line.y_high
+    if line.y_log and low > 0.0:
+        low, high, values = np.log(low), np.log(high), np.log(values)
+    part = (values - low) / (high - low)
+    return (area.x + part * area.width if line.shades_across
+            else area.y + (1.0 - part) * area.height)
+
+
+def _split(line, area, ends: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each stretch between two values, an N by 2 array, in pieces of _PIECE:
+    which it is a piece of, the two parts of the way it goes from and to, and
+    its colour."""
+    at = _heights(line, area, ends)
+    count = np.maximum(np.ceil(np.abs(at[:, 1] - at[:, 0]) / _PIECE), 1.0)
+    count = np.where(np.isfinite(count), count, 1.0).astype(np.int64)
+    of = np.repeat(np.arange(len(ends)), count)
+    step = np.arange(len(of)) - np.repeat(np.cumsum(count) - count, count)
+    parts = np.column_stack([step, step + 1]) / count[of][:, None]
+    middle = at[of, 0] + parts.mean(axis=1) * (at[of, 1] - at[of, 0])
+    return of, parts, line.colours_at(middle)
+
+
+def _between(line, ends: np.ndarray, of: np.ndarray, parts: np.ndarray) -> np.ndarray:
+    """The values those parts of the way are at: evenly on the line's axis."""
+    if line.y_log:
+        ends = np.log(ends)
+    ends = ends[of]
+    values = ends[:, :1] + parts * (ends[:, 1:] - ends[:, :1])
+    return np.exp(values) if line.y_log else values
+
+
+def _shaded(line, area) -> Tuple[np.ndarray, np.ndarray]:
+    """A line of a colour a height as pieces of one colour each, at its values."""
+    runs = [np.stack([run[:-1], run[1:]], axis=1) for run in line.values if len(run) > 1]
+    if not runs:
+        return np.zeros((0, 2, 2)), np.zeros((0, 4))
+    stretches = np.concatenate(runs)
+    of, parts, inks = _split(line, area, stretches[:, :, 1])
+    x = stretches[of, 0, 0][:, None] + parts * (stretches[of, 1, 0] - stretches[of, 0, 0])[:, None]
+    return np.stack([x, _between(line, stretches[:, :, 1], of, parts)], axis=2), inks
+
+
+def _bars(target, line, area, flipped: bool) -> None:
+    """A line's bars, one a column of the figure's pane, at their values."""
+    if not len(line.bar_values):
+        return
+    # Filled without antialiasing, because matplotlib's pixels are not
+    # the figure's: the bars are a column of the figure's pane wide and
+    # do not land on Agg's pixels, and two neighbours blended at their
+    # shared edge would each leave it part covered.
+    corners = line.bar_values.reshape(-1, 2, 2)
+    x0, y0, x1, y1 = corners[:, 0, 0], corners[:, 0, 1], corners[:, 1, 0], corners[:, 1, 1]
+    inks = {"facecolors": [line.colour[:3]], "alpha": line.colour[3]}
+    if len(line.shades):
+        ends = np.column_stack([y0, y1])
+        of, parts, colours = _split(line, area, ends)
+        x0, x1 = x0[of], x1[of]
+        y0, y1 = _between(line, ends, of, parts).T
+        inks = {"facecolors": colours}
+    polygons = np.stack([np.column_stack([x0, y0]), np.column_stack([x1, y0]),
+                         np.column_stack([x1, y1]), np.column_stack([x0, y1])], axis=1)
+    target.add_collection(
+        PolyCollection(polygons[:, :, ::-1] if flipped else polygons, edgecolors="none",
+                       antialiaseds=False, **inks),
+        autolim=False,
+    )
 
 
 def _marker(shape: MarkerShape, filled: bool, r: float, e: float):

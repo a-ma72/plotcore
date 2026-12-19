@@ -747,20 +747,25 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           steps (off until set: a staircase, each sample's value held to
  *           the next sample's x; the samples are still what is marked, read
  *           and picked)
+ *           valueBar (the colours of plotcore_set_line_value_colours as a bar
+ *           beside the numbers of the line's axis)
  *   number  scale shift width (0: the style's lineWidth)
  *           markerSize (0: the style's markerSize)
  *           colourValue (its value on the colour axis, while colourByValue;
  *           NaN, as it is until set, for none)
+ *           casingWidth (how much wider to either side the edge around its
+ *           stroke is, in the colour plotcore_set_line_casing gives; 0 none)
  *   text    axisLabel legendGroup markers ("" the figure's, "on" "off")
  *           dash ("solid" "dashed" "dotted")
  *           marker ("circle" "square" "diamond" "cross" "plus")
  *   colour  colour (cleared with plotcore_clear_line_colour)
+ *           plotcore_set_line_casing (an alpha of 0, as until set, for none)
  *
  * The frame's measurements, every one a number: tickPixels tickMinorPixels
  *   titlePixels axisNamePixels legendPixels notePixels gapXS gapS gapM gapL
  *   s3 s9 labelMargin accentWidth ruleWidth tickLength exponentRaise
  *   lineWidth markerSize dashLength dashGap dotGap binFill bandFill radius pointerSize
- *   legendSwatch
+ *   legendSwatch valueBarWidth
  *   dragDistance tickTarget denseFactor
  * and the legend's: legendRows (0: as many as fit), legendWidth (the share of
  *   the pane's width it may take, 0.5), legendReach (1: of the figure's,
@@ -824,6 +829,23 @@ PLOTCORE_API plotcore_status plotcore_set_line_text(plotcore_figure* figure, int
 PLOTCORE_API plotcore_status plotcore_set_line_colour(plotcore_figure* figure, int32_t line,
                                                       plotcore_rgba value);
 PLOTCORE_API plotcore_status plotcore_clear_line_colour(plotcore_figure* figure, int32_t line);
+/* Colour a line by what it is at: in colours[i] where it is at values[i], mixed
+ * in a straight line up the pane from one to the next and the first's and the
+ * last's past them. `count` of them, the values finite and rising, or
+ * PLOTCORE_ERROR_ARGUMENT; none to draw it in one colour again. */
+PLOTCORE_API plotcore_status plotcore_set_line_value_colours(plotcore_figure* figure, int32_t line,
+                                                             const double* values,
+                                                             const plotcore_rgba* colours,
+                                                             int64_t count);
+/* How many it has; and those, when `values` and `colours` have room for
+ * `capacity` of them, either of which may be NULL. */
+PLOTCORE_API int64_t plotcore_line_value_colours(const plotcore_figure* figure, int32_t line,
+                                                 double* values, plotcore_rgba* colours,
+                                                 int64_t capacity);
+PLOTCORE_API plotcore_status plotcore_set_line_casing(plotcore_figure* figure, int32_t line,
+                                                      plotcore_rgba value);
+PLOTCORE_API plotcore_status plotcore_get_line_casing(const plotcore_figure* figure, int32_t line,
+                                                      plotcore_rgba* value);
 PLOTCORE_API plotcore_status plotcore_get_line_bool(const plotcore_figure* figure, int32_t line,
                                                     const char* name, int32_t* value);
 PLOTCORE_API plotcore_status plotcore_get_line_number(const plotcore_figure* figure, int32_t line,
@@ -1080,6 +1102,21 @@ PLOTCORE_API const double* plotcore_scene_line_ring_values(const plotcore_scene*
  * PLOTCORE_FORM_VALUES. Painted in this order, the later over the earlier. */
 PLOTCORE_API const double* plotcore_scene_line_marker_colours(const plotcore_scene* scene,
                                                               int64_t index);
+/* A line coloured by its values (plotcore_set_line_value_colours): how many
+ * heights of the pane its colours are given at, zero for a line of one colour;
+ * where they are, in pane pixels and rising, down the pane or, where `across`
+ * says 1 because the plot is flipped, across it; and the colour at each, as
+ * red, green, blue and alpha, not premultiplied. Painted in these in place of
+ * its colour, mixed between two of them. Its strokes and bars are cut at every
+ * one, so a host that colours each corner by itself has the line exactly. */
+PLOTCORE_API int64_t plotcore_scene_line_shade_count(const plotcore_scene* scene, int64_t index);
+PLOTCORE_API const double* plotcore_scene_line_shades(const plotcore_scene* scene, int64_t index);
+PLOTCORE_API const double* plotcore_scene_line_shade_colours(const plotcore_scene* scene,
+                                                             int64_t index);
+PLOTCORE_API int32_t plotcore_scene_line_shades_across(const plotcore_scene* scene, int64_t index);
+/* 1 for the edge around the line that comes after it, which it has the number
+ * of: painted as a line is, and not one to name or to read. */
+PLOTCORE_API int32_t plotcore_scene_line_casing(const plotcore_scene* scene, int64_t index);
 PLOTCORE_API const int64_t* plotcore_scene_line_marker_elements(const plotcore_scene* scene,
                                                                 int64_t index);
 PLOTCORE_API const double* plotcore_scene_line_marker_values(const plotcore_scene* scene,

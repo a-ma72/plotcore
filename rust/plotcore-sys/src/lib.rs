@@ -721,6 +721,30 @@ unsafe extern "C" {
         value: plotcore_rgba,
     ) -> plotcore_status;
     pub fn plotcore_clear_line_colour(figure: *mut plotcore_figure, line: i32) -> plotcore_status;
+    pub fn plotcore_set_line_value_colours(
+        figure: *mut plotcore_figure,
+        line: i32,
+        values: *const c_double,
+        colours: *const plotcore_rgba,
+        count: i64,
+    ) -> plotcore_status;
+    pub fn plotcore_line_value_colours(
+        figure: *const plotcore_figure,
+        line: i32,
+        values: *mut c_double,
+        colours: *mut plotcore_rgba,
+        capacity: i64,
+    ) -> i64;
+    pub fn plotcore_set_line_casing(
+        figure: *mut plotcore_figure,
+        line: i32,
+        value: plotcore_rgba,
+    ) -> plotcore_status;
+    pub fn plotcore_get_line_casing(
+        figure: *const plotcore_figure,
+        line: i32,
+        value: *mut plotcore_rgba,
+    ) -> plotcore_status;
     pub fn plotcore_get_line_bool(
         figure: *const plotcore_figure,
         line: i32,
@@ -968,6 +992,14 @@ unsafe extern "C" {
         scene: *const plotcore_scene,
         index: i64,
     ) -> *const c_double;
+    pub fn plotcore_scene_line_shade_count(scene: *const plotcore_scene, index: i64) -> i64;
+    pub fn plotcore_scene_line_shades(scene: *const plotcore_scene, index: i64) -> *const c_double;
+    pub fn plotcore_scene_line_shade_colours(
+        scene: *const plotcore_scene,
+        index: i64,
+    ) -> *const c_double;
+    pub fn plotcore_scene_line_shades_across(scene: *const plotcore_scene, index: i64) -> i32;
+    pub fn plotcore_scene_line_casing(scene: *const plotcore_scene, index: i64) -> i32;
     pub fn plotcore_scene_line_marker_elements(
         scene: *const plotcore_scene,
         index: i64,

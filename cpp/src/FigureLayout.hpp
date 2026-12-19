@@ -111,6 +111,11 @@ struct Figure::Layout
     TickSet colourTicks;
     double colourWidest = 0.0;
 
+    /// The lines on the common axis whose colours are shown beside it, from
+    /// the pane outwards, and how much room that takes.
+    std::vector<int> valueBars;
+    double valueBarsWidth = 0.0;
+
     struct Side
     {
         int line = -1;
@@ -121,6 +126,10 @@ struct Figure::Layout
         double at = 0.0;
         double extent = 0.0;
         double widest = 0.0;
+        /// How wide what stands beside the pane is: a rule in the line's
+        /// colour, or, of one coloured by its values, the bar of them.
+        double rule = 0.0;
+        bool bar = false;
     };
     std::vector<Side> sides;
 };

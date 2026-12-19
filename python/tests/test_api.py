@@ -833,3 +833,30 @@ def test_the_band_and_the_readout_take_a_host_s_colours(name):
     assert figure.settings[name] == pytest.approx((0.2, 0.4, 0.6, 0.5))
     figure.settings[name] = None
     assert figure.settings[name] is None
+
+BLUE, RED = (0.0, 0.0, 1.0, 1.0), (1.0, 0.0, 0.0, 1.0)
+
+
+def test_a_line_is_coloured_by_what_it_is_at():
+    figure = figure_of([0.0, 100.0, 0.0])
+    line = figure.line(0)
+    assert line.value_colours == [] and line.casing[3] == 0.0
+    left = figure.scene().area.x
+    line.value_colours = [(25.0, BLUE), (75.0, RED)]
+    line.settings["valueBar"] = True
+    line.settings["casingWidth"] = 0.5
+    line.casing = (1.0, 1.0, 1.0, 1.0)
+    assert line.value_colours == [(25.0, BLUE), (75.0, RED)]
+    scene = figure.scene()
+    edge, drawn = scene.lines
+    assert edge.casing and not drawn.casing and edge.line == drawn.line
+    assert scene.area.x > left, "the bar has its room"
+    assert len(drawn.shades) == 2 and not drawn.shades_across
+    assert drawn.colours_at([drawn.shades[0] - 1.0])[0] == pytest.approx(RED)
+    assert drawn.colours_at([drawn.shades.mean()])[0] == pytest.approx((0.5, 0.0, 0.5, 1.0))
+    assert edge.colours_at([0.0])[0] == pytest.approx(edge.colour)
+    with pytest.raises(plotcore.Error):
+        line.value_colours = [(2.0, BLUE), (1.0, RED)]
+    line.value_colours = None
+    line.casing = None
+    assert len(figure.scene().lines[0].shades) == 0

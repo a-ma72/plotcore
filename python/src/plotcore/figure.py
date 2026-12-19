@@ -335,6 +335,43 @@ class Line:
         else:
             _check(_lib.plotcore_set_line_colour(self._figure._handle, self.index, _rgba(value)))
 
+    @property
+    def value_colours(self) -> List[Tuple[float, Colour]]:
+        """The line coloured by what it is at: each a value and the colour it
+        has there, mixed in a straight line up the pane from one to the next
+        and the first's and the last's past them. The values rise; none draws
+        it in one colour. The setting `valueBar` shows them beside the numbers
+        of the line's axis, and `casingWidth` draws an edge around it, in
+        `casing`."""
+        handle = self._figure._handle
+        count = int(_lib.plotcore_line_value_colours(handle, self.index, None, None, 0))
+        values = (ctypes.c_double * count)()
+        colours = (_native.Rgba * count)()
+        _lib.plotcore_line_value_colours(handle, self.index, values, colours, count)
+        return [(value, (c.red, c.green, c.blue, c.alpha)) for value, c in zip(values, colours)]
+
+    @value_colours.setter
+    def value_colours(self, stops: Optional[Sequence[Tuple[float, Sequence[float]]]]) -> None:
+        stops = list(stops or [])
+        values = (ctypes.c_double * len(stops))(*(float(value) for value, _ in stops))
+        colours = (_native.Rgba * len(stops))(*(_rgba(colour) for _, colour in stops))
+        _check(_lib.plotcore_set_line_value_colours(self._figure._handle, self.index, values,
+                                                    colours, len(stops)))
+
+    @property
+    def casing(self) -> Colour:
+        """What the edge around the line is drawn in, `casingWidth` wider to
+        either side of it; clear until set."""
+        colour = _native.Rgba()
+        _check(_lib.plotcore_get_line_casing(self._figure._handle, self.index,
+                                             ctypes.byref(colour)))
+        return (colour.red, colour.green, colour.blue, colour.alpha)
+
+    @casing.setter
+    def casing(self, value: Optional[Sequence[float]]) -> None:
+        colour = _native.Rgba(0.0, 0.0, 0.0, 0.0) if value is None else _rgba(value)
+        _check(_lib.plotcore_set_line_casing(self._figure._handle, self.index, colour))
+
     def set_time(self, times) -> None:
         """A time base of the line's own, which beats the shared one; None for
         none."""

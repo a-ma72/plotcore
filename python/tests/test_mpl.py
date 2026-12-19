@@ -263,3 +263,38 @@ def test_a_scatter_is_dots_at_its_values_or_its_image_and_a_bar_beside():
         ax3 = MplFigure(figsize=(8, 5), dpi=100).add_subplot(111)
         mpl.draw(figure, ax3, images=False)
         assert len(ax3.images) == 0 and len(ax3.collections[0].get_offsets()) > 500
+
+@pytest.mark.parametrize("flipped", [False, True])
+def test_a_line_coloured_by_its_values_is_pieces_in_the_colour_of_each(flipped):
+    blue, red = (0.0, 0.0, 1.0, 1.0), (1.0, 0.0, 0.0, 1.0)
+    figure = plotcore.Figure()
+    figure.add_line(np.array([0.0, 100.0, 0.0]), "ramp")
+    figure.settings["flipped"] = flipped
+    line = figure.line(0)
+    line.value_colours = [(25.0, blue), (75.0, red)]
+    line.settings["casingWidth"] = 0.5
+    line.casing = (0.0, 1.0, 0.0, 1.0)
+    ax = mpl.draw(figure, MplFigure().add_subplot(111), size=(640, 400))
+    edge, = ax.get_lines()
+    assert edge.get_color() == pytest.approx((0.0, 1.0, 0.0))
+    drawn, = ax.collections
+    pieces = np.array(drawn.get_segments())[:, :, 0 if flipped else 1]
+    inks = drawn.get_colors()
+    assert len(pieces) == len(inks) > 100
+    assert np.allclose(inks[pieces.max(axis=1) < 24.0], blue)
+    assert np.allclose(inks[pieces.min(axis=1) > 76.0], red)
+    middle = np.abs(pieces.mean(axis=1) - 50.0) < 1.0
+    assert middle.any() and np.allclose(inks[middle], (0.5, 0.0, 0.5, 1.0), atol=0.05)
+
+
+def test_bars_coloured_by_value_are_filled_in_the_colour_of_each_height():
+    with plotcore.Figure() as figure:
+        figure.add_line(np.sin(np.arange(200_000) * 0.7), "line")
+        figure.settings["drawing"] = "bars"
+        figure.line(0).value_colours = [(-0.5, (0.0, 0.0, 1.0)), (0.5, (1.0, 0.0, 0.0))]
+        ax = mpl.draw(figure, MplFigure(figsize=(8, 5), dpi=100).add_subplot(111))
+        bars = ax.collections[-1]
+        middles = np.array([path.vertices[:4, 1].mean() for path in bars.get_paths()])
+        inks = bars.get_facecolors()
+        assert np.allclose(inks[middles > 0.55], (1.0, 0.0, 0.0, 1.0))
+        assert np.allclose(inks[middles < -0.55], (0.0, 0.0, 1.0, 1.0))

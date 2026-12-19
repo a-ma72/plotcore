@@ -171,7 +171,15 @@ class Line:
     a host paints every line's area before any line -- as `area`, triangles
     three points each, and as `rings`, closed polygons that do not repeat
     their first point, the same in the data's units as `ring_values`; its runs
-    are the area's edge."""
+    are the area's edge.
+
+    A line coloured by its values has `shades`, the heights of the pane its
+    `shade_colours` (an N by 4 array, not premultiplied) are at, rising: a y
+    each, or an x where `shades_across`. It is painted in these in place of
+    `colour` (`colours_at`), and its runs and bars are cut at every one.
+
+    `casing` says it is the edge around the line after it, which it has the
+    number of: painted as a line is, and not one to name."""
 
     line: int
     colour: Colour
@@ -201,6 +209,19 @@ class Line:
     area: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     rings: List[np.ndarray] = field(default_factory=list)
     ring_values: List[np.ndarray] = field(default_factory=list)
+    shades: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    shade_colours: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))
+    shades_across: bool = False
+    casing: bool = False
+
+    def colours_at(self, at: np.ndarray) -> np.ndarray:
+        """What the line is painted in at these heights, or places across, of
+        the pane: a row of four each."""
+        at = np.asarray(at, dtype=np.float64)
+        if not len(self.shades):
+            return np.tile(np.asarray(self.colour, dtype=np.float64), (len(at), 1))
+        return np.column_stack([np.interp(at, self.shades, self.shade_colours[:, channel])
+                                for channel in range(4)])
 
 
 @dataclass
@@ -425,6 +446,7 @@ def copy_scene(handle) -> Scene:
             if count and pointer:
                 ring_values.append(_points(pointer, count))
         markers = info.marker_count
+        shades = lib.plotcore_scene_line_shade_count(handle, index)
         colours = lib.plotcore_scene_line_marker_colours(handle, index)
         elements = lib.plotcore_scene_line_marker_elements(handle, index)
         where = lib.plotcore_scene_line_marker_values(handle, index)
@@ -475,6 +497,18 @@ def copy_scene(handle) -> Scene:
                 area=_points(lib.plotcore_scene_line_area(handle, index), info.area_points),
                 rings=rings,
                 ring_values=ring_values,
+                shades=(
+                    np.ctypeslib.as_array(lib.plotcore_scene_line_shades(handle, index),
+                                          shape=(shades,)).copy()
+                    if shades > 0 else np.zeros(0)
+                ),
+                shade_colours=(
+                    np.ctypeslib.as_array(lib.plotcore_scene_line_shade_colours(handle, index),
+                                          shape=(shades * 4,)).reshape(shades, 4).copy()
+                    if shades > 0 else np.zeros((0, 4))
+                ),
+                shades_across=bool(lib.plotcore_scene_line_shades_across(handle, index)),
+                casing=bool(lib.plotcore_scene_line_casing(handle, index)),
             )
         )
     scene.under = _marks(handle, lib.plotcore_scene_under_count(handle), lib.plotcore_scene_under)

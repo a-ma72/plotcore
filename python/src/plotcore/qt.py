@@ -24,6 +24,7 @@ import numpy as np
 try:
     from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
     from PyQt6.QtGui import (
+        QBrush,
         QColor,
         QCursor,
         QFont,
@@ -62,6 +63,21 @@ _PAINTED = FORM_RUNS | FORM_BARS | FORM_IMAGE | FORM_AREAS
 
 def _qcolor(colour) -> QColor:
     return QColor.fromRgbF(*(float(c) for c in colour))
+
+
+def _ink(line, ratio: float = 1.0) -> QBrush:
+    """What a line is painted in: its colour, or its colours by height."""
+    if not len(line.shades):
+        return QBrush(_qcolor(line.colour))
+    first, last = float(line.shades[0]) * ratio, float(line.shades[-1]) * ratio
+    if not last > first:
+        return QBrush(_qcolor(line.shade_colours[0]))
+    ramp = (QLinearGradient(first, 0.0, last, 0.0) if line.shades_across
+            else QLinearGradient(0.0, first, 0.0, last))
+    for at, colour in zip(line.shades.tolist(), line.shade_colours):
+        ramp.setColorAt(min(max((at * ratio - first) / (last - first), 0.0), 1.0),
+                        _qcolor(colour))
+    return QBrush(ramp)
 
 
 def _paint_marker(painter: QPainter, x: float, y: float, shape: MarkerShape, filled: bool,
@@ -433,10 +449,10 @@ class PlotWidget(QWidget):
             if len(line.bars):
                 corners = line.bars.reshape(-1, 4).tolist()
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(_qcolor(line.colour))
+                painter.setBrush(_ink(line))
                 painter.drawRects([QRectF(x0, y0, x1 - x0, y1 - y0) for x0, y0, x1, y1 in corners])
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-            pen = QPen(_qcolor(line.colour), line.width)
+            pen = QPen(_ink(line), line.width)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
@@ -449,13 +465,13 @@ class PlotWidget(QWidget):
                 # ratio turns the hairline into a wider pen, or the ratio is a
                 # transform on the stroke. One device pixel, with the ratio
                 # already in the coordinates, is the same line and stays quick.
-                if _envelope(run) and (ratio != 1.0 or line.width != 1.0):
+                if not line.casing and _envelope(run) and (ratio != 1.0 or line.width != 1.0):
                     painter.save()
                     painter.resetTransform()
                     painter.setClipRect(QRectF(area.x() * ratio, area.y() * ratio,
                                                area.width() * ratio, area.height() * ratio))
                     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                    hairline = QPen(_qcolor(line.colour), 1.0)
+                    hairline = QPen(_ink(line, ratio), 1.0)
                     hairline.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
                     hairline.setCapStyle(Qt.PenCapStyle.RoundCap)
                     painter.setPen(hairline)

@@ -49,6 +49,8 @@ struct plotcore_scene
         std::vector<double> bars;
         std::vector<double> barValues;
         std::vector<double> markerColours;
+        std::vector<double> shades;
+        std::vector<double> shadeColours;
         std::vector<int64_t> markerElements;
         std::vector<double> markerValues;
         std::vector<double> area;
@@ -292,6 +294,7 @@ const Field<bool LineSettings::*> kLineBools[] = {
     {"markerFilled", &LineSettings::markerFilled},
     {"colourByValue", &LineSettings::colourByValue},
     {"steps", &LineSettings::steps},
+    {"valueBar", &LineSettings::valueBar},
 };
 
 const Field<double LineSettings::*> kLineNumbers[] = {
@@ -300,6 +303,7 @@ const Field<double LineSettings::*> kLineNumbers[] = {
     {"width", &LineSettings::width},
     {"markerSize", &LineSettings::markerSize},
     {"colourValue", &LineSettings::colourValue},
+    {"casingWidth", &LineSettings::casingWidth},
 };
 
 const Field<std::string LineSettings::*> kLineTexts[] = {
@@ -354,6 +358,7 @@ const Field<double FigureStyle::*> kStyle[] = {
     {"radius", &FigureStyle::radius},
     {"pointerSize", &FigureStyle::pointerSize},
     {"legendSwatch", &FigureStyle::legendSwatch},
+    {"valueBarWidth", &FigureStyle::valueBarWidth},
     {"dragDistance", &FigureStyle::dragDistance},
 };
 
@@ -1782,6 +1787,73 @@ plotcore_status plotcore_clear_line_colour(plotcore_figure* figure, int32_t line
     });
 }
 
+plotcore_status plotcore_set_line_value_colours(plotcore_figure* figure, int32_t line,
+                                                const double* values, const plotcore_rgba* colours,
+                                                int64_t count)
+{
+    PLOTCORE_NEED_LINE(figure, line)
+    if (count < 0 || (count > 0 && (values == nullptr || colours == nullptr))) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "a line's colours need a value each");
+    }
+    for (int64_t i = 0; i < count; ++i) {
+        if (!std::isfinite(values[i]) || (i > 0 && !(values[i] > values[i - 1]))) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "the values of a line's colours must rise");
+        }
+    }
+    return guarded([&] {
+        LineSettings settings = figure->figure.lineSettings(line);
+        settings.valueColours.clear();
+        settings.valueColours.reserve(static_cast<std::size_t>(count));
+        for (int64_t i = 0; i < count; ++i) {
+            settings.valueColours.push_back(ValueColour{values[i], colourOf(colours[i])});
+        }
+        figure->figure.setLineSettings(line, settings);
+        return PLOTCORE_OK;
+    });
+}
+
+int64_t plotcore_line_value_colours(const plotcore_figure* figure, int32_t line, double* values,
+                                    plotcore_rgba* colours, int64_t capacity)
+{
+    if (figure == nullptr || line < 0 || line >= figure->figure.plot().lineCount()) {
+        return 0;
+    }
+    const std::vector<ValueColour> stops = figure->figure.lineSettings(line).valueColours;
+    const auto count = static_cast<int64_t>(stops.size());
+    for (int64_t i = 0; i < count && capacity >= count; ++i) {
+        const ValueColour& stop = stops[static_cast<std::size_t>(i)];
+        if (values != nullptr) {
+            values[i] = stop.value;
+        }
+        if (colours != nullptr) {
+            colours[i] = rgbaOf(stop.colour);
+        }
+    }
+    return count;
+}
+
+plotcore_status plotcore_set_line_casing(plotcore_figure* figure, int32_t line, plotcore_rgba value)
+{
+    PLOTCORE_NEED_LINE(figure, line)
+    return guarded([&] {
+        LineSettings settings = figure->figure.lineSettings(line);
+        settings.casing = colourOf(value);
+        figure->figure.setLineSettings(line, settings);
+        return PLOTCORE_OK;
+    });
+}
+
+plotcore_status plotcore_get_line_casing(const plotcore_figure* figure, int32_t line,
+                                         plotcore_rgba* value)
+{
+    PLOTCORE_NEED_LINE(figure, line)
+    if (value == nullptr) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "no room for a colour");
+    }
+    *value = rgbaOf(figure->figure.lineSettings(line).casing);
+    return PLOTCORE_OK;
+}
+
 namespace {
 
 plotcore_status added(plotcore_figure* figure, const Reference& reference, int32_t* id)
@@ -2518,6 +2590,12 @@ plotcore_scene* snapshot(plotcore_figure* figure, const SceneRequest& request)
                     flattened.markerColours.end(),
                     {colour.red, colour.green, colour.blue, colour.alpha});
             }
+            for (const Shade& shade : line.shades) {
+                flattened.shades.push_back(shade.at);
+                flattened.shadeColours.insert(
+                    flattened.shadeColours.end(),
+                    {shade.colour.red, shade.colour.green, shade.colour.blue, shade.colour.alpha});
+            }
             flattened.markerElements.assign(line.markerElements.begin(), line.markerElements.end());
             flattened.markerValues = flat(line.markerValues);
             flattened.area = flat(line.area);
@@ -2879,6 +2957,40 @@ const double* plotcore_scene_line_marker_colours(const plotcore_scene* scene, in
     const std::vector<double>& colours =
         scene->lines[static_cast<std::size_t>(index)].markerColours;
     return colours.empty() ? nullptr : colours.data();
+}
+
+int64_t plotcore_scene_line_shade_count(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index)
+               ? static_cast<int64_t>(scene->lines[static_cast<std::size_t>(index)].shades.size())
+               : 0;
+}
+
+const double* plotcore_scene_line_shades(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index) ? scene->lines[static_cast<std::size_t>(index)].shades.data()
+                                  : nullptr;
+}
+
+const double* plotcore_scene_line_shade_colours(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index)
+               ? scene->lines[static_cast<std::size_t>(index)].shadeColours.data()
+               : nullptr;
+}
+
+int32_t plotcore_scene_line_shades_across(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index) &&
+                   scene->scene.lines[static_cast<std::size_t>(index)].shadesAcross
+               ? 1
+               : 0;
+}
+
+int32_t plotcore_scene_line_casing(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index) && scene->scene.lines[static_cast<std::size_t>(index)].casing ? 1
+                                                                                                : 0;
 }
 
 const int64_t* plotcore_scene_line_marker_elements(const plotcore_scene* scene, int64_t index)

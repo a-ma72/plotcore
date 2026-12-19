@@ -230,6 +230,40 @@ static void contract(void)
         CHECK(plotcore_clear_references(figure) == PLOTCORE_OK);
         CHECK(plotcore_remove_reference(figure, box) == PLOTCORE_ERROR_RANGE);
     }
+    /* A line coloured by its values, with an edge. */
+    {
+        const double at[] = {100.0, 400.0, 900.0};
+        const double falling[] = {100.0, 50.0, 900.0};
+        const plotcore_rgba inks[] = {{0, 0, 1, 1}, {0, 1, 0, 1}, {1, 0, 0, 1}};
+        const plotcore_rgba white = {1, 1, 1, 1};
+        double values[3] = {0};
+        plotcore_rgba colours[3];
+        CHECK(plotcore_set_line_value_colours(figure, 0, falling, inks, 3) ==
+              PLOTCORE_ERROR_ARGUMENT);
+        CHECK(plotcore_set_line_value_colours(figure, 0, at, NULL, 3) == PLOTCORE_ERROR_ARGUMENT);
+        CHECK(plotcore_set_line_value_colours(figure, 99, at, inks, 3) == PLOTCORE_ERROR_RANGE);
+        CHECK(plotcore_line_value_colours(figure, 0, NULL, NULL, 0) == 0);
+        CHECK(plotcore_set_line_value_colours(figure, 0, at, inks, 3) == PLOTCORE_OK);
+        CHECK(plotcore_line_value_colours(figure, 0, values, colours, 3) == 3);
+        CHECK(values[1] == 400.0 && colours[1].green == 1.0 && colours[2].red == 1.0);
+        CHECK(plotcore_set_line_bool(figure, 0, "valueBar", 1) == PLOTCORE_OK);
+        CHECK(plotcore_set_line_casing(figure, 0, white) == PLOTCORE_OK);
+        CHECK(plotcore_set_line_number(figure, 0, "casingWidth", 1.0) == PLOTCORE_OK);
+        plotcore_scene* drawn = plotcore_scene_new(figure);
+        CHECK(plotcore_scene_line_casing(drawn, 0) == 1);
+        CHECK(plotcore_scene_line_casing(drawn, 1) == 0);
+        CHECK(plotcore_scene_line_shade_count(drawn, 0) == 0);
+        const int64_t shades = plotcore_scene_line_shade_count(drawn, 1);
+        CHECK(shades >= 2);
+        CHECK(plotcore_scene_line_shades(drawn, 1)[0] < plotcore_scene_line_shades(drawn, 1)[1]);
+        CHECK(plotcore_scene_line_shade_colours(drawn, 1)[3] == 1.0);
+        CHECK(plotcore_scene_line_shades_across(drawn, 1) == 0);
+        CHECK(plotcore_scene_line_shade_count(drawn, 99) == 0);
+        plotcore_scene_free(drawn);
+        CHECK(plotcore_set_line_value_colours(figure, 0, NULL, NULL, 0) == PLOTCORE_OK);
+        CHECK(plotcore_set_line_number(figure, 0, "casingWidth", 0.0) == PLOTCORE_OK);
+        CHECK(plotcore_set_line_bool(figure, 0, "valueBar", 0) == PLOTCORE_OK);
+    }
     /* An axis the host names, and its own again. */
     {
         const double at[] = {0.0, 500.0, 999.0};

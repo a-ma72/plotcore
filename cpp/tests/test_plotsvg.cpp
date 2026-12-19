@@ -421,3 +421,21 @@ TEST_CASE("a dense scatter's image is a PNG of its pixels, and much less than it
     // A ring of dots on a clear pane: a small part of its pixels.
     CHECK(png.size() * 10 < image.rgba.size());
 }
+
+TEST_CASE("a line coloured by its values is written in a gradient down the picture")
+{
+    Figure figure;
+    const std::vector<double> values = wave(200, 2.0);
+    figure.plot().addLine(values.data(), 200, "wave");
+    figure.setSize(600.0, 300.0);
+    LineSettings line = figure.lineSettings(0);
+    line.valueColours = {{-0.5, Rgba::of(0.0, 0.0, 1.0)}, {0.5, Rgba::of(1.0, 0.0, 0.0)}};
+    line.valueBar = true;
+    figure.setLineSettings(0, line);
+    const std::string text = svgOf(figure.scene());
+    CHECK(occurrences(text, "gradientUnits=\"userSpaceOnUse\"") == 1);
+    CHECK(occurrences(text, "stroke=\"url(#plotcore-ramp-0)\"") == 1);
+    // The line's two stops, and two for each piece of the bar.
+    CHECK(occurrences(text, "<stop ") >= 2 + 2);
+    CHECK(occurrences(text, "plotcore-ramp-1\"") >= 1);
+}

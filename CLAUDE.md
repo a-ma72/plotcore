@@ -267,14 +267,20 @@ may state a window past the lines and have it shown as stated (`viewAsStated`:
 figures that share one x are otherwise each clipped to bounds of their own; a
 gesture is clipped either way), draw a line as a staircase (`steps`: the
 corners are the stroke's, put in by `stepRuns` after the line is projected, so
-the samples are still what is marked, read and picked), and put the figure and
-the pane on grounds of its own (`groundColour`, `paneColour`, the pane's the
-first mark under the lines), and the band and what is said in the pane in
-colours of its own (`bandFillColour`, `bandEdgeColour`, `readoutGroundColour`,
-`readoutInkColour`). An x that is
-seconds may be written as a clock (`xClock`: hh:mm:ss and a fraction, at
-`clockStep`'s steps, in the ticks, the reading and the band's corners), and a
-host that draws a second axis beside the figure asks what this one would be
+the samples are still what is marked, read and picked), colour a line by what
+it is at (`valueColours`: a colour at each of some values, which is one at each
+height of the pane, so a scene hands a host `shades` -- heights, cut to the
+pane -- and cuts the stroke and the bars at every one, for a host that colours
+each corner by itself; `valueBar` shows them between the axis's numbers and the
+pane; `casing` is an edge around the stroke, a drawn line of its own before the
+line, with its number, that a host paints and does not name), and put the
+figure and the pane on grounds of its own (`groundColour`, `paneColour`, the
+pane's the first mark under the lines), and the band and what is said in the
+pane in colours of its own (`bandFillColour`, `bandEdgeColour`,
+`readoutGroundColour`, `readoutInkColour`). An x that is seconds may be written
+as a clock (`xClock`: hh:mm:ss and a fraction, at `clockStep`'s steps, in the
+ticks, the reading and the band's corners), and a host that draws a second axis
+beside the figure asks what this one would be
 numbered at over any window (`ticksBetween`, `plotcore_ticks_between`). These
 are written into a view's state only once set. An
 axis may be numbered in the host's words (`setTicks`: its ticks and its grid

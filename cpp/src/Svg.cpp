@@ -567,8 +567,44 @@ void writeArea(Writer& w, const DrawnLine& line)
     w.raw("/>\n");
 }
 
-void writeLine(Writer& w, const DrawnLine& line)
+/// What a line is painted in as `name`: its colour, or the gradient `ramp` of
+/// its shades.
+void writeInk(Writer& w, std::string_view name, const DrawnLine& line, const std::string& ramp)
 {
+    if (ramp.empty()) {
+        w.colour(name, line.colour);
+        return;
+    }
+    w.raw(" ");
+    w.raw(name);
+    w.raw("=\"url(#");
+    w.raw(ramp);
+    w.raw(")\"");
+}
+
+void writeLine(Writer& w, const DrawnLine& line, Context& context)
+{
+    std::string ramp;
+    if (!line.shades.empty()) {
+        // Where its colours are in the picture, whatever is painted in them.
+        ramp = "plotcore-ramp-" + std::to_string(context.ramps++);
+        const double from = line.shades.front().at;
+        const double length = std::max(line.shades.back().at - from, 1e-9);
+        w.raw("<defs><linearGradient gradientUnits=\"userSpaceOnUse\"");
+        w.attribute("id", ramp);
+        w.attribute("x1", line.shadesAcross ? from : 0.0);
+        w.attribute("y1", line.shadesAcross ? 0.0 : from);
+        w.attribute("x2", line.shadesAcross ? from + length : 0.0);
+        w.attribute("y2", line.shadesAcross ? 0.0 : from + length);
+        w.raw(">");
+        for (const Shade& shade : line.shades) {
+            w.raw("<stop");
+            w.attribute("offset", (shade.at - from) / length);
+            w.colour("stop-color", shade.colour, "stop-opacity");
+            w.raw("/>");
+        }
+        w.raw("</linearGradient></defs>\n");
+    }
     if (line.bars.size() >= 2) {
         // Two corners a bar, which do not overlap: one path, filled once.
         w.raw("<path d=\"");
@@ -584,7 +620,7 @@ void writeLine(Writer& w, const DrawnLine& line)
             w.raw("Z");
         }
         w.raw("\"");
-        w.colour("fill", line.colour);
+        writeInk(w, "fill", line, ramp);
         w.raw("/>\n");
     }
     bool strokes = false;
@@ -594,7 +630,7 @@ void writeLine(Writer& w, const DrawnLine& line)
         }
         if (!strokes) {
             w.raw("<g fill=\"none\"");
-            w.colour("stroke", line.colour);
+            writeInk(w, "stroke", line, ramp);
             w.attribute("stroke-width", line.width);
             w.raw(" stroke-linejoin=\"round\" stroke-linecap=\"round\">\n");
             strokes = true;
@@ -619,7 +655,7 @@ void writeLine(Writer& w, const DrawnLine& line)
             w.attribute("cx", run.front().x());
             w.attribute("cy", run.front().y());
             w.attribute("r", line.width / 2.0);
-            w.colour("fill", line.colour);
+            writeInk(w, "fill", line, ramp);
             w.raw("/>\n");
         }
     }
@@ -689,7 +725,7 @@ std::string svgOf(const Scene& scene, const SvgOptions& options)
             writeArea(w, line);
         }
         for (const DrawnLine& line : scene.lines) {
-            writeLine(w, line);
+            writeLine(w, line, context);
         }
         w.raw("</g>\n");
     }

@@ -172,3 +172,28 @@ def test_the_widget_paints_a_scatter_in_its_colours_and_selects_by_a_click(qapp)
     widget.figure.settings["pointDrawing"] = "adaptive"
     widget.grab()
     assert widget.last_scene.lines[1].image is not None
+
+def test_a_line_coloured_by_its_values_is_painted_so(qapp):
+    from PyQt6.QtGui import QImage, QPainter
+
+    figure = plotcore.Figure()
+    figure.add_line(np.array([0.0, 100.0]), "ramp")
+    figure.settings["legend"] = False
+    figure.set_size(400, 300)
+    line = figure.line(0)
+    line.settings["width"] = 5.0
+    line.value_colours = [(0.0, (0.0, 0.0, 1.0)), (100.0, (1.0, 0.0, 0.0))]
+    widget = PlotWidget(figure)
+    scene = figure.scene()
+    image = QImage(400, 300, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    widget.paint_scene(painter, scene)
+    painter.end()
+    area = scene.area
+    for part in (0.2, 0.5, 0.8):
+        x0, x1, y0, y1 = figure.view
+        at = area.y + (1.0 - (100.0 * part - y0) / (y1 - y0)) * area.height
+        ink = image.pixelColor(int(area.x + (part - x0) / (x1 - x0) * area.width), int(at))
+        assert ink.redF() == pytest.approx(part, abs=0.06)
+        assert ink.blueF() == pytest.approx(1.0 - part, abs=0.06)

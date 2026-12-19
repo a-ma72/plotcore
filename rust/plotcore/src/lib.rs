@@ -460,6 +460,71 @@ pub struct DrawnLine {
     pub area: Vec<[f64; 2]>,
     pub rings: Vec<Vec<[f64; 2]>>,
     pub ring_values: Vec<Vec<[f64; 2]>>,
+    /// A line coloured by its values (`set_line_value_colours`): its colour by
+    /// height, in the order of `at`, which is an x where `shades_across` -- the
+    /// plot is flipped -- and a y otherwise. Painted in these in place of
+    /// `colour` ([`DrawnLine::colour_at`]). Its strokes and its bars are cut at
+    /// every one, so a host that colours each corner by itself has the line
+    /// exactly.
+    pub shades: Vec<Shade>,
+    pub shades_across: bool,
+    /// The edge around the line after this one (`set_line_casing`), which it
+    /// has the number of: painted as a line is, and not a line to read.
+    pub casing: bool,
+}
+
+/// The colour of a line coloured by its values at one height of the pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shade {
+    pub at: f64,
+    pub colour: Rgba,
+}
+
+/// The colours by height of a scene's line, copied out.
+///
+/// # Safety
+/// `scene` is a scene and `index` one of its lines.
+unsafe fn shades_of(scene: *const sys::plotcore_scene, index: i64) -> Vec<Shade> {
+    // SAFETY: the caller's; as many heights as said, and four numbers for each.
+    unsafe {
+        let count = sys::plotcore_scene_line_shade_count(scene, index).max(0) as usize;
+        let at = sys::plotcore_scene_line_shades(scene, index);
+        let colours = sys::plotcore_scene_line_shade_colours(scene, index);
+        if count == 0 || at.is_null() || colours.is_null() {
+            return Vec::new();
+        }
+        let at = std::slice::from_raw_parts(at, count).iter();
+        at.zip(std::slice::from_raw_parts(colours, count * 4).chunks_exact(4))
+            .map(|(&at, c)| Shade { at, colour: Rgba::new(c[0], c[1], c[2], c[3]) })
+            .collect()
+    }
+}
+
+impl DrawnLine {
+    /// What the line is painted in at a place of the pane: mixed in a straight
+    /// line between the two shades around it, and the first's and the last's
+    /// past them; its colour when it has none.
+    pub fn colour_at(&self, [x, y]: [f64; 2]) -> Rgba {
+        let at = if self.shades_across { x } else { y };
+        let after = self.shades.partition_point(|shade| shade.at <= at);
+        let (Some(b), Some(a)) =
+            (self.shades.get(after).or(self.shades.last()), self.shades.get(after.max(1) - 1))
+        else {
+            return self.colour;
+        };
+        if b.at <= a.at {
+            return a.colour;
+        }
+        let part = ((at - a.at) / (b.at - a.at)).clamp(0.0, 1.0);
+        let mixed = |x: f64, y: f64| x + (y - x) * part;
+        let (a, b) = (a.colour, b.colour);
+        Rgba::new(
+            mixed(a.red, b.red),
+            mixed(a.green, b.green),
+            mixed(a.blue, b.blue),
+            mixed(a.alpha, b.alpha),
+        )
+    }
 }
 
 /// What a point, or a line's sample, is drawn as, centred on it, `r` its
@@ -802,6 +867,9 @@ unsafe fn copy_scene(scene: *const sys::plotcore_scene) -> Scene {
             let mut line = DrawnLine {
                 line: info.line,
                 kind: LineKind::of(info.kind),
+                shades: shades_of(scene, index),
+                shades_across: sys::plotcore_scene_line_shades_across(scene, index) != 0,
+                casing: sys::plotcore_scene_line_casing(scene, index) != 0,
                 marker_colours: if colours.is_null() || markers == 0 {
                     Vec::new()
                 } else {
@@ -2021,6 +2089,56 @@ impl Figure {
         })
     }
 
+    /// Colour a line by what it is at: in each of these colours where it is at
+    /// its value, mixed in a straight line up the pane from one to the next and
+    /// the first's and the last's past them. The values must be finite and rise;
+    /// none draws it in one colour again. The setting `valueBar` shows them
+    /// beside the numbers of the line's axis.
+    pub fn set_line_value_colours(&mut self, line: i32, colours: &[(f64, Rgba)]) -> Result<()> {
+        let values: Vec<f64> = colours.iter().map(|(value, _)| *value).collect();
+        let inks: Vec<sys::plotcore_rgba> = colours.iter().map(|(_, ink)| (*ink).into()).collect();
+        // SAFETY: copied, as many of each as said.
+        check(unsafe {
+            sys::plotcore_set_line_value_colours(
+                self.raw(),
+                line,
+                values.as_ptr(),
+                inks.as_ptr(),
+                colours.len() as i64,
+            )
+        })
+    }
+
+    pub fn line_value_colours(&self, line: i32) -> Vec<(f64, Rgba)> {
+        let none = std::ptr::null_mut();
+        // SAFETY: asked how many without room for any.
+        let count = unsafe {
+            sys::plotcore_line_value_colours(self.raw(), line, none, std::ptr::null_mut(), 0)
+        };
+        let mut values = vec![0.0; count as usize];
+        let mut inks = vec![sys::plotcore_rgba::default(); count as usize];
+        // SAFETY: room for as many of each as said.
+        unsafe {
+            sys::plotcore_line_value_colours(
+                self.raw(),
+                line,
+                values.as_mut_ptr(),
+                inks.as_mut_ptr(),
+                count,
+            )
+        };
+        values.into_iter().zip(inks.into_iter().map(Rgba::from)).collect()
+    }
+
+    /// An edge around a line's stroke, so much wider to either side of it, or
+    /// none.
+    pub fn set_line_casing(&mut self, line: i32, casing: Option<(Rgba, f64)>) -> Result<()> {
+        let (colour, width) = casing.unwrap_or((Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0));
+        // SAFETY: plain arguments.
+        check(unsafe { sys::plotcore_set_line_casing(self.raw(), line, colour.into()) })?;
+        self.set_line_number(line, "casingWidth", width)
+    }
+
     pub fn line_bool(&self, line: i32, name: &str) -> Result<bool> {
         let name = c_string(name)?;
         let mut value = 0;
@@ -2374,6 +2492,34 @@ mod tests {
         assert_eq!(figure.set_line_bool(7, "visible", true).unwrap_err().status, Status::Range);
         assert_eq!(figure.append_line(0, &[1.0]).unwrap_err().status, Status::State);
         assert_eq!(figure.set_text("title", "a\0b").unwrap_err().status, Status::Argument);
+    }
+
+    #[test]
+    fn a_line_is_coloured_by_what_it_is_at() {
+        let mut figure = Figure::new();
+        figure.set_size(800.0, 500.0, 1.0).unwrap();
+        figure.add_line(&[0.0, 100.0, 0.0], "ramp").unwrap();
+        figure.set_view(0.0, 2.0, 0.0, 100.0).unwrap();
+        let [blue, red] = [Rgba::new(0.0, 0.0, 1.0, 1.0), Rgba::new(1.0, 0.0, 0.0, 1.0)];
+        let colours = [(25.0, blue), (75.0, red)];
+        assert!(figure.set_line_value_colours(0, &[(1.0, blue), (1.0, red)]).is_err());
+        figure.set_line_value_colours(0, &colours).unwrap();
+        figure.set_line_casing(0, Some((Rgba::new(1.0, 1.0, 1.0, 1.0), 0.5))).unwrap();
+        assert_eq!(figure.line_value_colours(0), colours);
+        let scene = figure.scene().unwrap();
+        let [edge, line] = &scene.lines[..] else { panic!("an edge and a line") };
+        assert!(edge.casing && !line.casing && edge.shades.is_empty());
+        assert_eq!(line.shades.len(), 2);
+        let height = |value: f64| scene.area.y + (1.0 - value / 100.0) * scene.area.height;
+        assert_eq!(line.colour_at([0.0, height(90.0)]), red);
+        assert_eq!(line.colour_at([0.0, height(10.0)]), blue);
+        let half = line.colour_at([0.0, height(50.0)]);
+        assert!((half.red - 0.5).abs() < 1e-9 && (half.blue - 0.5).abs() < 1e-9);
+        assert_eq!(edge.colour_at([0.0, height(50.0)]), edge.colour);
+        figure.set_line_value_colours(0, &[]).unwrap();
+        figure.set_line_casing(0, None).unwrap();
+        let scene = figure.scene().unwrap();
+        assert!(scene.lines.len() == 1 && scene.lines[0].shades.is_empty());
     }
 
     #[test]

@@ -26,6 +26,115 @@
 namespace plotcore {
 namespace {
 
+/// The colours of a line by its values as heights of a pane that shows `low`
+/// to `high`, its top at `top`: from the top down, which is from the highest
+/// value. Those in the pane, and what the colour is at an edge of it that one
+/// beyond is mixed up to, so that a host's gradient is no longer than the pane
+/// at any zoom. One with no place on a logarithmic axis is none.
+std::vector<Shade> shadesOver(const std::vector<ValueColour>& colours, double low, double high,
+                              bool logarithmic, double base, double top, double height)
+{
+    std::vector<Shade> all;
+    all.reserve(colours.size());
+    for (auto stop = colours.rbegin(); stop != colours.rend(); ++stop) {
+        if (logarithmic && !(stop->value > 0.0)) {
+            continue;
+        }
+        const double at =
+            top + (1.0 - fractionOn(stop->value, low, high, logarithmic, base)) * height;
+        // Two values a pane cannot tell apart are one height.
+        if (std::isfinite(at) && (all.empty() || at > all.back().at)) {
+            all.push_back(Shade{at, stop->colour});
+        }
+    }
+    const double bottom = top + height;
+    if (all.empty() || (all.front().at >= top && all.back().at <= bottom)) {
+        return all;
+    }
+    std::vector<Shade> out;
+    if (all.front().at < top) {
+        out.push_back(Shade{top, shadeAt(all, top)});
+    }
+    for (const Shade& shade : all) {
+        if (shade.at >= top && shade.at <= bottom && (out.empty() || shade.at > out.back().at)) {
+            out.push_back(shade);
+        }
+    }
+    if (all.back().at > bottom && (out.empty() || bottom > out.back().at)) {
+        out.push_back(Shade{bottom, shadeAt(all, bottom)});
+    }
+    return out;
+}
+
+/// A point in every stroke where it passes one of these heights, so that no
+/// piece of it goes through a change of colour.
+void cutAtShades(std::vector<Point>& points, std::vector<PlotRun>& runs,
+                 const std::vector<Shade>& shades)
+{
+    if (shades.empty()) {
+        return;
+    }
+    std::vector<Point> out;
+    out.reserve(points.size());
+    for (PlotRun& run : runs) {
+        const auto first = static_cast<int>(out.size());
+        for (int i = run.first; i < run.first + run.count; ++i) {
+            const Point& to = points[static_cast<std::size_t>(i)];
+            if (i > run.first) {
+                const Point& from = points[static_cast<std::size_t>(i) - 1];
+                const double rise = to.y() - from.y();
+                const auto below = [](double y, const Shade& shade) { return y < shade.at; };
+                const auto above = [](const Shade& shade, double y) { return shade.at < y; };
+                const auto begin = std::upper_bound(shades.begin(), shades.end(),
+                                                    std::min(from.y(), to.y()), below);
+                const auto end = std::lower_bound(shades.begin(), shades.end(),
+                                                  std::max(from.y(), to.y()), above);
+                const std::ptrdiff_t between = std::max<std::ptrdiff_t>(0, end - begin);
+                for (std::ptrdiff_t k = 0; k < between; ++k) {
+                    const double y = (begin + (rise > 0.0 ? k : between - 1 - k))->at;
+                    if (y != out.back().y()) {
+                        out.emplace_back(from.x() + (y - from.y()) / rise * (to.x() - from.x()), y);
+                    }
+                }
+            }
+            out.push_back(to);
+        }
+        run = PlotRun{first, static_cast<int>(out.size()) - first};
+    }
+    points = std::move(out);
+}
+
+/// Bars, two corners each, cut where these heights cross them, each put where
+/// `row` has it.
+template<typename Row>
+std::vector<Point> cutBars(const std::vector<Point>& corners, const std::vector<Shade>& shades,
+                           const Row& row)
+{
+    if (shades.empty()) {
+        return corners;
+    }
+    std::vector<Point> out;
+    out.reserve(corners.size());
+    for (std::size_t c = 0; c + 1 < corners.size(); c += 2) {
+        const Point& a = corners[c];
+        const Point& b = corners[c + 1];
+        double from = a.y();
+        const auto above = [](const Shade& shade, double y) { return shade.at < y; };
+        for (auto at = std::lower_bound(shades.begin(), shades.end(), a.y(), above);
+             at != shades.end() && at->at < b.y(); ++at) {
+            const double y = row(at->at);
+            if (y > from && y < b.y()) {
+                out.emplace_back(a.x(), from);
+                out.emplace_back(b.x(), y);
+                from = y;
+            }
+        }
+        out.emplace_back(a.x(), from);
+        out.push_back(b);
+    }
+    return out;
+}
+
 constexpr double kInfinity = std::numeric_limits<double>::infinity();
 
 /// What a pane `pixels` device pixels across is read against: down to the
@@ -331,6 +440,16 @@ void Figure::setLineSettings(int line, const LineSettings& settings)
     }
     if (!std::isfinite(clean.shift)) {
         clean.shift = 0.0;
+    }
+    for (std::size_t i = 0; i < clean.valueColours.size(); ++i) {
+        const double value = clean.valueColours[i].value;
+        if (!std::isfinite(value) || (i > 0 && !(value > clean.valueColours[i - 1].value))) {
+            clean.valueColours.clear();
+            break;
+        }
+    }
+    if (!(clean.casingWidth > 0.0) || !std::isfinite(clean.casingWidth)) {
+        clean.casingWidth = 0.0;
     }
     lines_[static_cast<std::size_t>(line)] = clean;
 }
@@ -928,9 +1047,29 @@ Figure::Layout Figure::layout() const
         side.line = line;
         side.window = window;
         side.colour = lineColour(line, k);
-        side.label = lineSettings(line).axisLabel;
+        const LineSettings own = lineSettings(line);
+        side.label = own.axisLabel;
+        side.bar = own.valueBar && !own.valueColours.empty() && !flipped;
+        side.rule = side.bar ? s.valueBarWidth : s.accentWidth;
         lay.sides.push_back(side);
     }
+    // The colours of the lines read against the common axis, each once: lines
+    // of one quantity share a map, and two bars alike say nothing more.
+    for (int k = 0; k < count && !flipped; ++k) {
+        if (const LineWindow window = windowOf(k); window.own && window.axis) {
+            continue;
+        }
+        const int line = drawn_[static_cast<std::size_t>(k)].line;
+        const LineSettings own = lineSettings(line);
+        const auto same = [&](int other) {
+            return lineSettings(other).valueColours == own.valueColours;
+        };
+        if (own.valueBar && !own.valueColours.empty() &&
+            std::none_of(lay.valueBars.begin(), lay.valueBars.end(), same)) {
+            lay.valueBars.push_back(line);
+        }
+    }
+    lay.valueBarsWidth = static_cast<double>(lay.valueBars.size()) * (s.valueBarWidth + s.gapXS);
 
     // PlotFrame.gutterTop, footCommonHeight, sideHeight and gutterBottom --
     // none of which depends on a number up the side, which is what lets the
@@ -988,7 +1127,7 @@ Figure::Layout Figure::layout() const
             }
             side.at = at;
             side.extent = (side.label.empty() ? 0.0 : std::ceil(lay.nameHeight) + s.gapXS) +
-                          std::ceil(side.widest) + s.gapS + s.s3 + s.accentWidth;
+                          std::ceil(side.widest) + s.gapS + s.s3 + side.rule;
             at += side.extent + s.gapM;
         }
         sideWidth = std::ceil(lay.sides.back().at + lay.sides.back().extent + s.gapM);
@@ -1007,6 +1146,7 @@ Figure::Layout Figure::layout() const
                           ? s.gapS
                           : std::max(s.labelMargin, std::ceil(widest) + s.gapM) +
                                 (leftName.empty() ? 0.0 : std::ceil(lay.nameHeight) + s.gapXS);
+    lay.commonWidth += lay.valueBarsWidth;
     const double left = sideWidth + lay.commonWidth;
     // The colour bar's column, right of the pane: a gap, the bar, a tick, a
     // gap, its numbers and its name -- or the plain gutter, without a bar.
@@ -2391,6 +2531,15 @@ Scene Figure::compose(const SceneRequest& request)
             dashRuns(points, runs, cut, dotted ? std::max(line.width, 1.0) : s.dashLength,
                      dotted ? s.dotGap : s.dashGap);
         }
+        // Coloured by its values: each a height of the upright pane, where
+        // the stroke is cut, so that every piece of it goes from one colour
+        // to another in a straight line.
+        std::vector<Shade> shades = shadesOver(own.valueColours, view.yMin, view.yMax, view.yLog,
+                                               view.yLogBase, 0.0, view.height);
+        for (Shade& shade : shades) {
+            shade.colour.alpha *= line.opacity;
+        }
+        cutAtShades(points, runs, shades);
         std::vector<Point> values;
         if (want.values) {
             values.reserve(points.size());
@@ -2441,62 +2590,116 @@ Scene Figure::compose(const SceneRequest& request)
                                      : lay.area.y + lay.area.height;
         const double strokeLeft = pane.transposed ? lay.area.x : left;
         const double strokeTop = pane.transposed ? bottom - pane.height : lay.area.y;
-        if (barred) {
-            drawnLine.bars.reserve(bars.corners.size());
+        const auto barsInto = [&](const std::vector<Point>& corners, DrawnLine& to) {
+            to.bars.reserve(corners.size());
             if (want.values) {
-                drawnLine.barValues.reserve(bars.corners.size());
+                to.barValues.reserve(corners.size());
             }
-            for (std::size_t c = 0; c + 1 < bars.corners.size(); c += 2) {
+            for (std::size_t c = 0; c + 1 < corners.size(); c += 2) {
                 if (want.values) {
-                    drawnLine.barValues.push_back(valueOf(bars.corners[c]));
-                    drawnLine.barValues.push_back(valueOf(bars.corners[c + 1]));
+                    to.barValues.push_back(valueOf(corners[c]));
+                    to.barValues.push_back(valueOf(corners[c + 1]));
                 }
                 if (pane.transposed) {
                     // The flip turns the corners over, so the bar's bottom right
                     // comes back as what is now its top left.
-                    const Point a = transposedPoint(bars.corners[c + 1], pane);
-                    const Point b = transposedPoint(bars.corners[c], pane);
-                    drawnLine.bars.emplace_back(a.x() + strokeLeft, a.y() + strokeTop);
-                    drawnLine.bars.emplace_back(b.x() + strokeLeft, b.y() + strokeTop);
+                    const Point a = transposedPoint(corners[c + 1], pane);
+                    const Point b = transposedPoint(corners[c], pane);
+                    to.bars.emplace_back(a.x() + strokeLeft, a.y() + strokeTop);
+                    to.bars.emplace_back(b.x() + strokeLeft, b.y() + strokeTop);
                 }
                 else {
-                    drawnLine.bars.emplace_back(bars.corners[c].x() + strokeLeft,
-                                                bars.corners[c].y() + strokeTop);
-                    drawnLine.bars.emplace_back(bars.corners[c + 1].x() + strokeLeft,
-                                                bars.corners[c + 1].y() + strokeTop);
+                    to.bars.emplace_back(corners[c].x() + strokeLeft, corners[c].y() + strokeTop);
+                    to.bars.emplace_back(corners[c + 1].x() + strokeLeft,
+                                         corners[c + 1].y() + strokeTop);
                 }
             }
+        };
+        const auto strokesInto = [&](DrawnLine& to) {
+            for (const PlotRun& run : runs) {
+                std::vector<Point> stroke;
+                stroke.reserve(static_cast<std::size_t>(run.count));
+                for (int i = 0; i < run.count; ++i) {
+                    const Point& p = points[static_cast<std::size_t>(run.first + i)];
+                    stroke.emplace_back(p.x() + strokeLeft, p.y() + strokeTop);
+                }
+                if (want.triangles || want.strips) {
+                    std::vector<Point> strip;
+                    strokeRunInto(stroke.data(), static_cast<int>(stroke.size()), to.width,
+                                  [&](double px, double py) { strip.emplace_back(px, py); });
+                    if (want.triangles) {
+                        trianglesOf(strip, to.triangles);
+                    }
+                    if (want.strips) {
+                        to.strips.push_back(std::move(strip));
+                    }
+                }
+                if (want.runs) {
+                    to.runs.push_back(std::move(stroke));
+                }
+                if (want.values) {
+                    to.values.emplace_back(values.begin() + run.first,
+                                           values.begin() + run.first + run.count);
+                }
+            }
+        };
+        if (own.casingWidth > 0.0 && own.casing.alpha > 0.0) {
+            // The same line, wider, under it: an edge no host has to know of.
+            // Up and down alone around its bars, which would cover each other
+            // if they were wider, and show it twice.
+            DrawnLine edge;
+            edge.line = index;
+            edge.casing = true;
+            edge.colour = own.casing;
+            edge.colour.alpha *= line.opacity;
+            edge.width = line.width + 2.0 * own.casingWidth;
+            edge.y = drawnLine.y;
+            edge.yLogarithmic = drawnLine.yLogarithmic;
+            edge.own = drawnLine.own;
+            edge.numbered = drawnLine.numbered;
+            if (barred) {
+                std::vector<Point> around = bars.corners;
+                for (std::size_t c = 0; c + 1 < around.size(); c += 2) {
+                    around[c].setY(around[c].y() - own.casingWidth);
+                    around[c + 1].setY(around[c + 1].y() + own.casingWidth);
+                }
+                barsInto(around, edge);
+            }
+            strokesInto(edge);
+            scene.lines.push_back(std::move(edge));
+        }
+        if (barred) {
+            // Cut on a row of device pixels, where the pane has them upright:
+            // two pieces that part-covered one between them would show a seam.
+            const auto row = [&](double at) {
+                return pane.transposed ? at
+                                       : std::round((at + strokeTop) * ratio) / ratio - strokeTop;
+            };
+            barsInto(cutBars(bars.corners, shades, row), drawnLine);
         }
         drawnLine.markers.reserve(marked.size());
         for (const Point& point : marked) {
             drawnLine.markers.emplace_back(point.x() + strokeLeft, point.y() + strokeTop);
         }
-        for (const PlotRun& run : runs) {
-            std::vector<Point> stroke;
-            stroke.reserve(static_cast<std::size_t>(run.count));
-            for (int i = 0; i < run.count; ++i) {
-                const Point& p = points[static_cast<std::size_t>(run.first + i)];
-                stroke.emplace_back(p.x() + strokeLeft, p.y() + strokeTop);
-            }
-            if (want.triangles || want.strips) {
-                std::vector<Point> strip;
-                strokeRunInto(stroke.data(), static_cast<int>(stroke.size()), line.width,
-                              [&](double px, double py) { strip.emplace_back(px, py); });
-                if (want.triangles) {
-                    trianglesOf(strip, drawnLine.triangles);
-                }
-                if (want.strips) {
-                    drawnLine.strips.push_back(std::move(strip));
-                }
-            }
-            if (want.runs) {
-                drawnLine.runs.push_back(std::move(stroke));
-            }
-            if (want.values) {
-                drawnLine.values.emplace_back(values.begin() + run.first,
-                                              values.begin() + run.first + run.count);
+        strokesInto(drawnLine);
+        // ...and those heights where the pane is, or across it once flipped,
+        // where what was up is to the right.
+        drawnLine.shadesAcross = pane.transposed;
+        for (Shade& shade : shades) {
+            shade.at = pane.transposed
+                           ? transposedPoint(Point(0.0, shade.at), pane).x() + strokeLeft
+                           : shade.at + strokeTop;
+        }
+        if (pane.transposed) {
+            std::reverse(shades.begin(), shades.end());
+        }
+        if (!shades.empty()) {
+            for (const Point& at : drawnLine.markers) {
+                drawnLine.markerColours.push_back(
+                    shadeAt(shades, pane.transposed ? at.x() : at.y()));
             }
         }
+        drawnLine.shades = std::move(shades);
         scene.lines.push_back(std::move(drawnLine));
         scene.legend.push_back(
             LegendEntry{index, LineKind::Line, source().name(index), colour, {}, {}, {}});
@@ -2814,12 +3017,40 @@ Scene Figure::compose(const SceneRequest& request)
         scene.over.push_back(written(std::move(name)));
     };
     const double bottom = a.y + a.height;
+    // The bars of the lines coloured by their values stand between the pane
+    // and the numbers, which are theirs as much as the pane's.
+    const double numbersRight = a.x - s.gapS - lay.valueBarsWidth;
+    // A bar as tall as the pane, each height of it in the colour a line has
+    // there: a box from each change to the next, filled from one to the other.
+    const auto valueBar = [&](const PaneRect& bar, const std::vector<Shade>& shades) {
+        std::vector<double> rows{bar.y};
+        for (const Shade& shade : shades) {
+            const double row = jsRound(shade.at);
+            if (row > rows.back() && row < bar.y + bar.height - hairline) {
+                rows.push_back(row);
+            }
+        }
+        rows.push_back(bar.y + bar.height);
+        for (std::size_t i = 0; i + 1 < rows.size(); ++i) {
+            Mark piece = boxed(PaneRect{bar.x, rows[i], bar.width, rows[i + 1] - rows[i]},
+                               shadeAt(shades, rows[i]), clear, 0.0, Mark::Layer::Frame);
+            piece.fillTo = shadeAt(shades, rows[i + 1]);
+            scene.over.push_back(piece);
+        }
+    };
+    for (std::size_t i = 0; i < lay.valueBars.size(); ++i) {
+        const LineSettings own = lineSettings(lay.valueBars[i]);
+        const double at = a.x - static_cast<double>(i + 1) * (s.valueBarWidth + s.gapXS);
+        valueBar(PaneRect{at, a.y, s.valueBarWidth, a.height + hairline},
+                 shadesOver(own.valueColours, cy.viewLow(), cy.viewHigh(), cy.logarithmic, cy.base,
+                            a.y, a.height));
+    }
     for (std::size_t i = 0; i < lay.leftTicks.values.size(); ++i) {
         const double f = leftFraction(lay.leftTicks.values[i]);
         if (f < -1e-9 || f > 1.0 + 1e-9) {
             continue;
         }
-        addText(lay.leftTicks.texts[i], Point(a.x - s.gapS, upY(f)), TextItem::Align::End,
+        addText(lay.leftTicks.texts[i], Point(numbersRight, upY(f)), TextItem::Align::End,
                 TextItem::Align::Middle, TextRole::Tick, chrome.ink);
     }
     const bool footNumbered = lay.footNumbered;
@@ -2858,7 +3089,7 @@ Scene Figure::compose(const SceneRequest& request)
         settings_.flipped ? scene.yAxis.minor : scene.xAxis.minor;
     if (lay.leftNumbered) {
         for (const MinorNumber& number : leftMinor) {
-            addText(TickLabel{number.text, "", number.text}, Point(a.x - s.gapS, upY(number.at)),
+            addText(TickLabel{number.text, "", number.text}, Point(numbersRight, upY(number.at)),
                     TextItem::Align::End, TextItem::Align::Middle, TextRole::TickMinor, chrome.ink);
         }
     }
@@ -2918,8 +3149,16 @@ Scene Figure::compose(const SceneRequest& request)
             // A column: its name, its numbers, a gap, a tick and a rule, right
             // to left from the rule.
             const double right = side.at + side.extent;
-            scene.over.push_back(filled(right - s.accentWidth, a.y, s.accentWidth,
-                                        a.height + hairline, side.colour));
+            if (side.bar) {
+                valueBar(PaneRect{right - side.rule, a.y, side.rule, a.height + hairline},
+                         shadesOver(lineSettings(side.line).valueColours, side.window.low,
+                                    side.window.high, side.window.logarithmic, base, a.y,
+                                    a.height));
+            }
+            else {
+                scene.over.push_back(
+                    filled(right - side.rule, a.y, side.rule, a.height + hairline, side.colour));
+            }
             for (std::size_t i = 0; i < side.ticks.values.size(); ++i) {
                 const double f = fractionOn(side.ticks.values[i], side.window.low, side.window.high,
                                             side.window.logarithmic, base);
@@ -2927,7 +3166,7 @@ Scene Figure::compose(const SceneRequest& request)
                     continue;
                 }
                 const double at = a.y + jsRound((1.0 - f) * a.height);
-                const double tick = right - s.accentWidth - s.s3;
+                const double tick = right - side.rule - s.s3;
                 scene.over.push_back(filled(tick, at, s.s3, hairline, side.colour));
                 addText(side.ticks.texts[i], Point(tick - s.gapS, at), TextItem::Align::End,
                         TextItem::Align::Middle, TextRole::Tick, side.colour);
@@ -3327,6 +3566,20 @@ Scene Figure::compose(const SceneRequest& request)
                 // least.
                 const LineSettings own = lineSettings(entry.line);
                 const double thick = std::max(s.accentWidth, own.width);
+                if (!own.valueColours.empty()) {
+                    // Its colours, low to high, a tile each up to as many as
+                    // are told apart on a swatch.
+                    const std::size_t tiles = std::min<std::size_t>(own.valueColours.size(), 6);
+                    const double wide = s.legendSwatch / static_cast<double>(tiles);
+                    for (std::size_t k = 0; k < tiles; ++k) {
+                        const std::size_t of =
+                            tiles < 2 ? 0 : k * (own.valueColours.size() - 1) / (tiles - 1);
+                        scene.over.push_back(boxed(PaneRect{left + wide * static_cast<double>(k),
+                                                            middle - thick / 2.0, wide, thick},
+                                                   own.valueColours[of].colour, clear, 0.0,
+                                                   Mark::Layer::Frame, 0.0));
+                    }
+                }
                 const bool dotted = own.dash == Dash::Dotted;
                 const bool dashed =
                     own.dash != Dash::Solid || !source().dashedStretches(entry.line).empty();
@@ -3337,7 +3590,7 @@ Scene Figure::compose(const SceneRequest& request)
                             : std::max(2, static_cast<int>((s.legendSwatch + gap) / (on + gap)));
                 const double length =
                     (s.legendSwatch - gap * static_cast<double>(pieces - 1)) / pieces;
-                for (int piece = 0; piece < pieces; ++piece) {
+                for (int piece = own.valueColours.empty() ? 0 : pieces; piece < pieces; ++piece) {
                     scene.over.push_back(
                         boxed(PaneRect{left + static_cast<double>(piece) * (length + gap),
                                        middle - thick / 2.0, length, thick},
@@ -4111,8 +4364,7 @@ void Figure::wheel(double px, double py, double angleDelta, Modifiers modifiers)
         settings_.wheelZoom == WheelZoom::Control
             ? (modifiers.shift ? (keycaps ? ZoomAxes::Y : ZoomAxes::X) : ZoomAxes::Both)
             : zoomAxesFor(modifiers.shift, modifiers.control, keycaps);
-    if (const std::optional<GestureFocus> focus =
-            camera_.zoomAt(px, py, factor, axes, !keycaps)) {
+    if (const std::optional<GestureFocus> focus = camera_.zoomAt(px, py, factor, axes, !keycaps)) {
         source().focus(*focus);
     }
 }
@@ -4214,9 +4466,8 @@ void Figure::move(double px, double py, Modifiers modifiers)
         // too, unless keycaps, where the keys name one data axis and the band
         // is the strip along it.
         const bool keycaps = settings_.zoomModifiers == ZoomModifiers::Keycaps;
-        bandAxes_ = keycaps && !selecting_
-                        ? zoomAxesFor(modifiers.shift, modifiers.control, true)
-                        : ZoomAxes::Both;
+        bandAxes_ = keycaps && !selecting_ ? zoomAxesFor(modifiers.shift, modifiers.control, true)
+                                           : ZoomAxes::Both;
     }
     if (drag_ == Drag::Pan && settings_.viewGestures) {
         camera_.panBy(dx, dy);
@@ -4260,8 +4511,8 @@ void Figure::release(double px, double py, Button button, Modifiers modifiers)
         // The viewer's band takes both axes. keycaps uses the keys the wheel
         // uses, and they name data axes.
         const bool keycaps = settings_.zoomModifiers == ZoomModifiers::Keycaps;
-        const ZoomAxes axes = keycaps ? zoomAxesFor(modifiers.shift, modifiers.control, true)
-                                      : ZoomAxes::Both;
+        const ZoomAxes axes =
+            keycaps ? zoomAxesFor(modifiers.shift, modifiers.control, true) : ZoomAxes::Both;
         std::optional<GestureFocus> focus;
         if (camera_.zoomToRegion(pressed_.x(), pressed_.y(), px, py, axes, &focus) &&
             focus.has_value()) {
@@ -4382,6 +4633,19 @@ std::string Figure::state(bool withLines) const
             .set("markers", line.markers.has_value() ? Value::of(*line.markers) : Value());
         if (line.steps) {
             one.set("steps", Value::of(true));
+        }
+        if (!line.valueColours.empty()) {
+            Value colours = Value::array();
+            for (const ValueColour& stop : line.valueColours) {
+                Value at = Value::object();
+                at.set("value", Value::of(stop.value)).set("colour", Value::of(hexOf(stop.colour)));
+                colours.items.push_back(std::move(at));
+            }
+            one.set("valueColours", std::move(colours)).set("valueBar", Value::of(line.valueBar));
+        }
+        if (line.casingWidth > 0.0) {
+            one.set("casing", Value::of(hexOf(line.casing)))
+                .set("casingWidth", Value::of(line.casingWidth));
         }
         lines.items.push_back(std::move(one));
     }
@@ -4619,6 +4883,18 @@ bool Figure::restore(const std::string& text)
             (void)dashOf(one.textOr("dash", dashName(line.dash)), line.dash);
             line.legend = one.boolOr("legend", line.legend);
             line.steps = one.boolOr("steps", false);
+            line.valueColours.clear();
+            if (const json::Value* colours = one.find("valueColours");
+                colours != nullptr && colours->kind == json::Value::Kind::Array) {
+                for (const json::Value& at : colours->items) {
+                    line.valueColours.push_back(
+                        ValueColour{at.numberOr("value", std::numeric_limits<double>::quiet_NaN()),
+                                    colourOf(at.textOr("colour", "#000000"))});
+                }
+            }
+            line.valueBar = one.boolOr("valueBar", false);
+            line.casing = colourOf(one.textOr("casing", "#00000000"));
+            line.casingWidth = one.numberOr("casingWidth", 0.0);
             line.legendGroup = one.textOr("legendGroup", line.legendGroup);
             if (const json::Value* marks = one.find("markers"); marks != nullptr) {
                 line.markers = marks->kind == json::Value::Kind::Bool
@@ -4637,6 +4913,27 @@ bool Figure::restore(const std::string& text)
         camera_.y.view = {zoomOf(view->numberOr("zoomY", 1.0)), view->numberOr("panY", 0.0)};
     }
     return true;
+}
+
+Rgba shadeAt(std::span<const Shade> shades, double at)
+{
+    if (shades.empty()) {
+        return Rgba{};
+    }
+    const auto after = std::upper_bound(shades.begin(), shades.end(), at,
+                                        [](double y, const Shade& shade) { return y < shade.at; });
+    if (after == shades.begin()) {
+        return shades.front().colour;
+    }
+    if (after == shades.end()) {
+        return shades.back().colour;
+    }
+    const Shade& a = *std::prev(after);
+    const Shade& b = *after;
+    const double part = (at - a.at) / (b.at - a.at);
+    const auto mixed = [part](double x, double y) { return x + (y - x) * part; };
+    return Rgba::of(mixed(a.colour.red, b.colour.red), mixed(a.colour.green, b.colour.green),
+                    mixed(a.colour.blue, b.colour.blue), mixed(a.colour.alpha, b.colour.alpha));
 }
 
 } // namespace plotcore

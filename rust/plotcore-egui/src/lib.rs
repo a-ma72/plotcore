@@ -24,16 +24,16 @@
 //! never asked for a scene from inside `ui.input(...)` or any other closure
 //! that holds it.
 
-use egui::epaint::{Mesh, TextShape};
+use egui::epaint::{Mesh, PathStroke, TextShape};
 use egui::{
     Color32, ColorImage, CornerRadius, Event, FontFamily, FontId, MouseWheelUnit, Painter,
     PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle,
     TextureId, TextureOptions, Ui, Vec2,
 };
 use plotcore::{
-    Align, Button, Figure, Image, LineKind, Mark, MarkKind, MarkerShape, Modifiers, Rgba, Scene,
-    SceneRequest, TextRole, FORM_AREAS, FORM_BARS, FORM_IMAGE, FORM_RUNS, FORM_TRIANGLES,
-    MARKER_SQUARE,
+    Align, Button, DrawnLine, Figure, Image, LineKind, Mark, MarkKind, MarkerShape, Modifiers,
+    Rgba, Scene, SceneRequest, TextRole, FORM_AREAS, FORM_BARS, FORM_IMAGE, FORM_RUNS,
+    FORM_TRIANGLES, MARKER_SQUARE,
 };
 
 /// The textures a scene's images are painted from, kept from frame to frame:
@@ -714,24 +714,20 @@ pub fn line_shapes(
 
     for line in &scene.lines {
         let ink = colour(line.colour);
+        let at = |p: [f64; 2]| if line.shades.is_empty() { ink } else { colour(line.colour_at(p)) };
         if let Some(image) = line.image.as_ref().filter(|_| line.kind != LineKind::Grid) {
             // A dense scatter, in its place among the lines.
             shapes.push(blit(image, slot));
             slot += 1;
         }
         if !line.bars.is_empty() {
-            shapes.push(Shape::mesh(bars_mesh(
-                &line.bars,
-                offset,
-                ink,
-                painter.pixels_per_point(),
-            )));
+            shapes.push(Shape::mesh(bars_mesh(line, offset, painter.pixels_per_point())));
         }
         match strokes {
             Strokes::Triangles => {
                 let mut mesh = Mesh::default();
                 for p in &line.triangles {
-                    mesh.colored_vertex(pos(offset, p[0], p[1]), ink);
+                    mesh.colored_vertex(pos(offset, p[0], p[1]), at(*p));
                 }
                 mesh.indices = (0..mesh.vertices.len() as u32).collect();
                 shapes.push(Shape::mesh(mesh));
@@ -739,7 +735,7 @@ pub fn line_shapes(
             Strokes::Feathered => {
                 for run in &line.runs {
                     let points: Vec<Pos2> = run.iter().map(|p| pos(offset, p[0], p[1])).collect();
-                    shapes.push(Shape::line(points, Stroke::new(line.width as f32, ink)));
+                    shapes.push(Shape::line(points, stroke_of(line, offset)));
                 }
             }
         }
@@ -761,6 +757,27 @@ pub fn line_shapes(
     }
 
     shapes
+}
+
+/// What a line's runs are stroked with, the plot drawn `offset` from where its
+/// scene has it: its colour, or its colours by height, which egui asks for at
+/// every corner. The runs are cut where one colour changes into the next, so
+/// what is between two corners is right too.
+pub fn stroke_of(line: &DrawnLine, offset: Vec2) -> PathStroke {
+    let width = line.width as f32;
+    if line.shades.is_empty() {
+        return PathStroke::new(width, colour(line.colour));
+    }
+    let line = DrawnLine {
+        colour: line.colour,
+        shades: line.shades.clone(),
+        shades_across: line.shades_across,
+        ..DrawnLine::default()
+    };
+    PathStroke::new_uv(width, move |_, p| {
+        let p = p - offset;
+        colour(line.colour_at([f64::from(p.x), f64::from(p.y)]))
+    })
 }
 
 /// A run of device pixels from `from` to `to`, as the whole-pixel stretch of it
@@ -794,11 +811,19 @@ fn device_spans(from: f32, to: f32) -> impl Iterator<Item = (f32, f32, f32)> {
 /// gently sloping stretch of line, every bar of which is about a pixel tall, is
 /// a staircase. The offset is put on a device pixel first, because a widget may
 /// sit between two, and every bar would then be between two as well.
-fn bars_mesh(bars: &[[f64; 2]], offset: Vec2, ink: Color32, pixels_per_point: f32) -> Mesh {
+fn bars_mesh(line: &DrawnLine, offset: Vec2, pixels_per_point: f32) -> Mesh {
     let scale = pixels_per_point;
     let origin = (offset * scale).round();
     let mut mesh = Mesh::default();
-    for corners in bars.chunks_exact(2) {
+    let ink = colour(line.colour);
+    let at = |p: Pos2| {
+        if line.shades.is_empty() {
+            return ink;
+        }
+        let p = p - origin / scale;
+        colour(line.colour_at([f64::from(p.x), f64::from(p.y)]))
+    };
+    for corners in line.bars.chunks_exact(2) {
         let across = device_spans(
             origin.x + corners[0][0] as f32 * scale,
             origin.x + corners[1][0] as f32 * scale,
@@ -809,13 +834,20 @@ fn bars_mesh(bars: &[[f64; 2]], offset: Vec2, ink: Color32, pixels_per_point: f3
                 origin.y + corners[1][1] as f32 * scale,
             );
             for (y0, y1, cover_y) in along {
-                mesh.add_colored_rect(
-                    Rect::from_min_max(
-                        Pos2::new(x0 / scale, y0 / scale),
-                        Pos2::new(x1 / scale, y1 / scale),
-                    ),
-                    ink.gamma_multiply(cover_x * cover_y),
+                let quad = Rect::from_min_max(
+                    Pos2::new(x0 / scale, y0 / scale),
+                    Pos2::new(x1 / scale, y1 / scale),
                 );
+                // Each corner in the colour it is at, which for a line of one
+                // colour is the one.
+                let first = mesh.vertices.len() as u32;
+                for p in
+                    [quad.left_top(), quad.right_top(), quad.left_bottom(), quad.right_bottom()]
+                {
+                    mesh.colored_vertex(p, at(p).gamma_multiply(cover_x * cover_y));
+                }
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first + 2, first + 1, first + 3);
             }
         }
     }
@@ -856,6 +888,57 @@ mod tests {
         let shapes = output.shapes.clone();
         output.drop_without_applying_deltas();
         shapes
+    }
+
+    #[test]
+    fn a_line_coloured_by_its_values_is_painted_in_the_colour_of_each_height() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[vec![0.0, 100.0, 0.0]]);
+        let [blue, red] = [Rgba::new(0.0, 0.0, 1.0, 1.0), Rgba::new(1.0, 0.0, 0.0, 1.0)];
+        view.figure.set_line_value_colours(0, &[(25.0, blue), (75.0, red)]).unwrap();
+        let reddest = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut seen: Vec<(f32, Color32)> = Vec::new();
+            for clipped in shapes {
+                match &clipped.shape {
+                    Shape::Mesh(mesh) => {
+                        seen.extend(mesh.vertices.iter().map(|v| (v.pos.y, v.color)));
+                    }
+                    Shape::Path(path) => {
+                        if let egui::epaint::ColorMode::UV(of) = &path.stroke.color {
+                            seen.extend(path.points.iter().map(|p| (p.y, of(Rect::ZERO, *p))));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (seen.first().unwrap().1, seen.last().unwrap().1)
+        };
+        for strokes in [Strokes::Feathered, Strokes::Triangles] {
+            view.strokes = strokes;
+            let (top, bottom) = reddest(&frame(&ctx, &mut view, vec![]));
+            assert_eq!((top, bottom), (colour(red), colour(blue)), "{strokes:?}");
+        }
+    }
+
+    #[test]
+    fn bars_of_a_line_coloured_by_its_values_go_from_one_colour_to_the_next() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[(0..200_000).map(|i| (i as f64 * 0.7).sin()).collect()]);
+        view.figure.set_text("drawing", "bars").unwrap();
+        let [blue, red] = [Rgba::new(0.0, 0.0, 1.0, 1.0), Rgba::new(1.0, 0.0, 0.0, 1.0)];
+        view.figure.set_line_value_colours(0, &[(-0.5, blue), (0.5, red)]).unwrap();
+        frame(&ctx, &mut view, vec![]);
+        let line = &view.last_scene().unwrap().lines[0];
+        assert!(!line.bars.is_empty());
+        let mesh = bars_mesh(line, Vec2::ZERO, 1.0);
+        let at = |y: f32| line.colour_at([0.0, f64::from(y)]);
+        let whole = mesh.vertices.iter().filter(|v| v.color.a() == 255);
+        for vertex in whole {
+            assert_eq!(vertex.color, colour(at(vertex.pos.y)));
+        }
+        let inks: std::collections::HashSet<_> = mesh.vertices.iter().map(|v| v.color).collect();
+        assert!(inks.len() > 20, "{}", inks.len());
     }
 
     #[test]

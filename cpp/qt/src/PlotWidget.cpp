@@ -14,6 +14,7 @@
 #include <QPainterPath>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -25,6 +26,28 @@ QColor qcolor(const Rgba& colour)
 {
     return QColor::fromRgbF(static_cast<float>(colour.red), static_cast<float>(colour.green),
                             static_cast<float>(colour.blue), static_cast<float>(colour.alpha));
+}
+
+QPointF qpoint(const Point& point);
+
+/// What a line is painted in: its colour, or its colours by height.
+QBrush inkOf(const DrawnLine& line)
+{
+    if (line.shades.empty()) {
+        return QBrush(qcolor(line.colour));
+    }
+    const double from = line.shades.front().at;
+    const double length = line.shades.back().at - from;
+    if (!(length > 0.0)) {
+        return QBrush(qcolor(line.shades.front().colour));
+    }
+    QLinearGradient ramp(line.shadesAcross ? QPointF(from, 0.0) : QPointF(0.0, from),
+                         line.shadesAcross ? QPointF(from + length, 0.0)
+                                           : QPointF(0.0, from + length));
+    for (const Shade& shade : line.shades) {
+        ramp.setColorAt(std::clamp((shade.at - from) / length, 0.0, 1.0), qcolor(shade.colour));
+    }
+    return QBrush(ramp);
 }
 
 QPointF qpoint(const Point& point)
@@ -429,11 +452,11 @@ void PlotWidget::paintScene(QPainter& painter, const Scene& scene) const
                 bars.emplace_back(qpoint(line.bars[c]), qpoint(line.bars[c + 1]));
             }
             painter.setPen(Qt::NoPen);
-            painter.setBrush(qcolor(line.colour));
+            painter.setBrush(inkOf(line));
             painter.drawRects(bars.data(), static_cast<int>(bars.size()));
             painter.setBrush(Qt::NoBrush);
         }
-        QPen pen(qcolor(line.colour), line.width);
+        QPen pen(inkOf(line), line.width);
         pen.setJoinStyle(Qt::RoundJoin);
         pen.setCapStyle(Qt::RoundCap);
         painter.setPen(pen);

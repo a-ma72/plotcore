@@ -165,6 +165,9 @@ struct FigureStyle
     /// The legend's swatch: a stroke of line, not a block of colour, because
     /// what it stands for is a stroke (Theme.plotLegendSwatch).
     double legendSwatch = 12.0;
+    /// How wide the bar is that shows the colours of a line coloured by its
+    /// values, beside its axis: a ramp has to be wide enough to be a colour.
+    double valueBarWidth = 6.0;
     /// How many lines the legend on the plot names before it stops and says
     /// how many are left (Theme.plotLegendRows). A plot of ten thousand lines
     /// has a legend ten thousand rows tall, which is not a legend -- it is the
@@ -518,6 +521,16 @@ struct FigureSettings
     bool xClock = false;
 };
 
+/// What a line coloured by its values is drawn in where it is at one
+/// (LineSettings::valueColours).
+struct ValueColour
+{
+    double value = 0.0;
+    Rgba colour;
+
+    friend bool operator==(const ValueColour&, const ValueColour&) = default;
+};
+
 /// What a reader chooses about one line.
 struct LineSettings
 {
@@ -581,6 +594,26 @@ struct LineSettings
     /// the stroke alone: the samples are what is marked, read and picked.
     /// Written into a view's state only while on.
     bool steps = false;
+    /// Coloured by what it is at: in each of these colours at its value,
+    /// lowest first, mixed in a straight line up the pane from one to the next
+    /// and, past the first and the last, in theirs. Over `colour`, which still
+    /// numbers an axis of its own. None of them draws it in one colour, and so
+    /// do values that are not finite or do not rise.
+    ///
+    /// Not the colour axis, which gives a line one value and every line of the
+    /// figure one map: here the value is y, so a colour is a height of the
+    /// pane and needs no legend but the axis it is read against.
+    std::vector<ValueColour> valueColours;
+    /// Whether that is shown as a bar beside the numbers of the axis the line
+    /// is read against, between them and the pane: the colour of each height
+    /// at that height, so the axis's own numbers are the bar's. Not on a
+    /// flipped plot, nor in a bare frame.
+    bool valueBar = false;
+    /// An edge around the stroke, this much wider to either side of it: what
+    /// tells a line from the ground where its colour is nearly the ground's.
+    /// None while it is clear or no wider.
+    Rgba casing = Rgba::of(0.0, 0.0, 0.0, 0.0);
+    double casingWidth = 0.0;
 };
 
 /// Which button a press came from.
@@ -769,6 +802,19 @@ struct PaneImage
     std::vector<std::uint8_t> rgba;
 };
 
+/// The colour of a line coloured by its values at one height of the pane.
+struct Shade
+{
+    /// In pane pixels: down it, or across it in a flipped one.
+    double at = 0.0;
+    Rgba colour;
+};
+
+/// What a line of these shades, in the order of `at`, is drawn in at a
+/// height: mixed in a straight line between the two around it, and the first's
+/// and the last's past them.
+[[nodiscard]] Rgba shadeAt(std::span<const Shade> shades, double at);
+
 /// One line, as it is drawn.
 struct DrawnLine
 {
@@ -842,6 +888,17 @@ struct DrawnLine
     bool own = false;
     /// Whether that window is numbered beside the pane.
     bool numbered = false;
+    /// A line coloured by its values (LineSettings::valueColours): its colour
+    /// by height, in the order of `at`, which is an x where `shadesAcross` --
+    /// the plot is flipped -- and a y otherwise. Painted in these in place of
+    /// `colour`. Its strokes and its bars are cut at every one of them, so a
+    /// host that colours each corner by itself (shadeAt) has the line exactly,
+    /// and one that fills with a gradient may.
+    std::vector<Shade> shades;
+    bool shadesAcross = false;
+    /// The edge around the line after this one (LineSettings::casing), which
+    /// it has the number of: painted as a line is, and not a line to read.
+    bool casing = false;
 };
 
 /// One row of the legend: a swatch from `from` to `to`, and the name set in
