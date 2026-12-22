@@ -20,6 +20,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -171,12 +172,11 @@ TEST_CASE("a very wide logarithmic axis strides its decades", "[axes][log]")
     // A strided axis has nothing between its numbers.
     REQUIRE(logLocate(1.0, 1e30, 10.0, 9, 8).minors.empty());
 
-    // How much room there is follows the pane: two lines of type a number up
-    // the side and three characters along the bottom, never fewer than two
-    // numbers and never more than nine.
-    REQUIRE(logTickRoom(1000.0, true, 10.0) == 9);
-    REQUIRE(logTickRoom(0.0, true, 10.0) == 2);
-    REQUIRE(logTickRoom(100.0, true, 10.0) > logTickRoom(100.0, false, 10.0));
+    // How much room there is follows the pane and what a number takes of it,
+    // never fewer than two numbers and never more than nine.
+    REQUIRE(logTickRoom(1000.0, 20.0) == 9);
+    REQUIRE(logTickRoom(0.0, 20.0) == 2);
+    REQUIRE(logTickRoom(100.0, 20.0) == 5);
 
     // ...and a number out there is still short. A power of ten is round at
     // every magnitude, which is the whole difference from a linear axis's
@@ -232,6 +232,130 @@ TEST_CASE("a base zoomed inside a power numbers itself linearly", "[axes][log]")
                                                             "2");
         REQUIRE(label.exponent == "0");
     }
+}
+
+namespace {
+
+/// Every number of an axis is clear of the next, as `style` measures them.
+void checkClear(const TickSet& found, double low, double high, bool logarithmic, double extent,
+                bool vertical, const TickStyle& style)
+{
+    const double digit = style.digitHeight;
+    for (std::size_t i = 1; i < found.values.size(); ++i) {
+        const auto at = [&](std::size_t k) {
+            return fractionOn(found.values[k], low, high, logarithmic, 10.0) * extent;
+        };
+        const auto takes = [&](std::size_t k) {
+            return vertical ? digit + (found.texts[k].exponent.empty() ? 0.0 : style.exponentRise)
+                            : style.width(found.texts[k]);
+        };
+        const double clear = at(i) - at(i - 1) - (takes(i) + takes(i - 1)) / 2.0;
+        INFO(extent << " px" << (vertical ? " up" : " across") << ", " << joined(found));
+        CHECK(clear >= digit / 4.0 - 1e-6);
+    }
+}
+
+/// Twelve pixels of a face whose digits are eight and a half high and seven
+/// wide, as a host measured them.
+TickStyle measured()
+{
+    TickStyle style;
+    style.fontPixels = 12.0;
+    style.digitHeight = 8.5;
+    style.exponentRise = 2.0;
+    style.width = [](const TickLabel& label) {
+        return 7.0 * textLength(label.base) + 5.0 * textLength(label.exponent);
+    };
+    return style;
+}
+
+} // namespace
+
+TEST_CASE("no number of an axis is written over another, however little room it has", "[axes]")
+{
+    const TickStyle style = measured();
+    for (const bool vertical : {true, false}) {
+        for (double extent = 10.0; extent < 1200.0; extent *= 1.13) {
+            for (double span = 0.03; span < 1e7; span *= 3.7) {
+                for (const double low : {0.0, -0.4 * span, 108.0, 151212.0}) {
+                    const double high = low + span;
+                    const TickSet found =
+                        tickValues(low, high, false, 10.0, extent, vertical, style);
+                    checkClear(found, low, high, false, extent, vertical, style);
+                    INFO(extent << " px, " << low << " to " << high);
+                    CHECK_FALSE(found.values.empty());
+                    CHECK(gridValues(GridMode::Loose, low, high, 0.0, found, style) ==
+                          found.values);
+                }
+            }
+            for (const auto& [low, high] : std::vector<std::pair<double, double>>{
+                     {1.0, 10.0}, {0.7, 14.0}, {2.2, 9.5}, {1e-4, 1e5}, {1.0, 1e30}}) {
+                const TickSet found = tickValues(low, high, true, 10.0, extent, vertical, style);
+                checkClear(found, low, high, true, extent, vertical, style);
+                CHECK_FALSE(found.values.empty());
+            }
+        }
+    }
+    // Between two numbers there is a quarter of a digit up a pane, a digit and a
+    // half across one, and all of a number.
+    const std::vector<TickLabel> one{{"150", "", "150"}};
+    CHECK(tickRoom(one, true, style) == Approx(8.5 * 1.25));
+    CHECK(tickRoom(one, false, style) == Approx(21.0 + 10.5));
+}
+
+TEST_CASE("a low pane has as many numbers as fit, less round ones if they are few", "[axes]")
+{
+    const TickStyle style = measured();
+    const auto up = [&](double low, double high, double extent) {
+        return tickValues(low, high, false, 10.0, extent, true, style);
+    };
+    // A pane fifty pixels high had eight of these, one over the other.
+    CHECK(joined(up(108.0, 184.0, 53.0)) == "120.0 140.0 160.0 180.0");
+    CHECK(joined(up(9.0, 30.5, 53.0)) == "10.0 15.0 20.0 25.0 30.0");
+    // Round ones alone would be two apart here, and so two or three.
+    CHECK(joined(up(-0.1, 5.5, 53.0)) == "0.00 1.50 3.00 4.50");
+    CHECK(joined(up(108.0, 184.0, 400.0)) ==
+          joined(tickValues(108.0, 184.0, false, 10.0, 400.0, true)));
+    // Nobody has said there how large a number is.
+    CHECK(tickValues(108.0, 184.0, false, 10.0, 53.0, true).values.size() == 8);
+    // One that has room for a single number has the roundest.
+    CHECK(joined(up(108.0, 184.0, 12.0)) == "150.0");
+
+    for (double span = 1.0; span < 100.0; span *= 1.03) {
+        std::size_t least = 99;
+        double step = 0.0;
+        for (double low = -7.1; low < 7.1; low += 0.37) {
+            const TickSet found = up(low, low + span, 53.0);
+            least = std::min(least, found.values.size());
+            // The same step wherever it is panned to.
+            const double is = found.values[1] - found.values[0];
+            CHECK(is == Approx(low == -7.1 ? is : step));
+            step = is;
+            const std::vector<double> dense =
+                gridValues(GridMode::Dense, low, low + span, 0.0, found, style);
+            for (const double v : found.values) {
+                CHECK(std::any_of(dense.begin(), dense.end(),
+                                  [&](double at) { return std::abs(at - v) < span * 1e-9; }));
+            }
+        }
+        INFO("over " << span);
+        CHECK(least >= 3);
+    }
+}
+
+TEST_CASE("the numbers along the bottom are as far apart as they are long", "[axes]")
+{
+    TickStyle style = measured();
+    const auto along = [&](double low, double high) {
+        return tickValues(low, high, false, 10.0, 400.0, false, style);
+    };
+    CHECK(along(0.0, 80.0).values.size() == 9);
+    // The same span counted from far off is as many digits longer.
+    CHECK(joined(along(151212.0, 151212.008)) == "151212.00000 151212.00200 151212.00400 "
+                                                 "151212.00600 151212.00800");
+    // A wider face has room for fewer.
+    style.width = [](const TickLabel& label) { return 30.0 * textLength(label.text); };
+    CHECK(along(0.0, 80.0).values.size() < 5);
 }
 
 TEST_CASE("a logarithmic axis takes its air in decades", "[axes][log]")

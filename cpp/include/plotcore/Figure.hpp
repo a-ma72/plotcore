@@ -88,12 +88,17 @@ enum class TextRole
     Note,
 };
 
-/// How a host measures text. Both are in pane pixels.
+/// How a host measures text. All are in pane pixels.
 struct TextMeasure
 {
     std::function<double(const std::string& text, TextRole role)> width;
     /// The height of a line of type in `role`.
     std::function<double(TextRole role)> height;
+    /// How tall a digit is in `role`: less than a line, which has room over
+    /// and under it for letters that no number has. It says how close the
+    /// numbers up an axis can be. One that does not know it leaves it out, and
+    /// it is taken for three fifths of the line.
+    std::function<double(TextRole role)> digits = {};
 };
 
 /// What the frame is laid out with: Theme's numbers, as a host's own. The
@@ -205,8 +210,8 @@ struct FigureStyle
     int denseFactor = 4;
 
     /// A measure that needs no font: three fifths of the face's size a
-    /// character, and six fifths of it a line. What a headless run and the
-    /// golden digests use, so they are about the arithmetic and not a font.
+    /// character, six fifths of it a line, and three fifths of that a digit. What a headless run
+    /// and the golden digests use, so they are about the arithmetic and not a font.
     [[nodiscard]] TextMeasure approximateMeasure() const;
     [[nodiscard]] double pixelsOf(TextRole role) const;
 };
@@ -921,6 +926,7 @@ struct LegendEntry
 /// One of the numbers a band being drawn writes beside itself: a corner
 /// ("start", "end") or a length ("widthAbove", "widthBelow", "heightLeft",
 /// "heightRight"), in the box it is drawn in and turned by `turn` degrees.
+/// Of a band that takes one axis alone, its corners are numbers of that axis.
 /// What PlotBand.labels was, so a test can hold the layout to its rules.
 struct BandLabel
 {
@@ -1351,6 +1357,11 @@ public:
     bool restore(const std::string& json);
 
 private:
+    struct ColumnMemory
+    {
+        ColumnGrid grid;
+        std::vector<unsigned char> filled;
+    };
     /// One line's bars, and what the stroke beside them needs to know.
     struct LineBars
     {
@@ -1361,11 +1372,10 @@ private:
         ColumnGrid grid;
         std::vector<unsigned char> dense;
         int margin = 0;
-    };
-    struct ColumnMemory
-    {
-        ColumnGrid grid;
-        std::vector<unsigned char> filled;
+        /// Whether what was decided counts as what this line last drew, which
+        /// a picture's does not; and then what that was.
+        bool remember = false;
+        std::optional<ColumnMemory> memory;
     };
     /// A scatter's selection: a bit an element, and what it is as the tree
     /// last drawn sees it.
@@ -1399,15 +1409,22 @@ private:
     [[nodiscard]] int positionOf(int line) const;
     [[nodiscard]] std::string reason() const;
     [[nodiscard]] double commonFraction(double value) const;
+    /// What a line comes to in a frame.
+    struct DrawnStroke;
     [[nodiscard]] Layout layout() const;
     [[nodiscard]] PlotView paneView(const Layout& layout) const;
     [[nodiscard]] Scene compose(const SceneRequest& request);
+    /// What a frame draws of each line that is one: the others are empty.
+    void drawStrokes(const PlotView& upright, const PlotView& pane, const Layout& layout,
+                     const SceneRequest& request, std::vector<DrawnStroke>& out) const;
+    /// ...and of the one at `position`. Lines are drawn at once on several
+    /// threads, so what one leaves for the next frame is in `out` as well.
+    void drawStroke(int position, const PlotView& upright, const PlotView& pane,
+                    const Layout& layout, const SceneRequest& request, DrawnStroke& out) const;
+    /// `line` as bars in `view`, or false when it is to be stroked.
+    [[nodiscard]] bool barsOf(int index, const PlotLine& line, const PlotView& view,
+                              LineBars& out) const;
     /// The numbers a band being drawn writes beside itself (PlotBand.qml).
-    /// `line` as bars in `view`, or false when it is to be stroked. `remember` is
-    /// whether what was decided counts as what this line last drew, which a
-    /// picture's does not.
-    [[nodiscard]] bool barsOf(int index, const PlotLine& line, const PlotView& view, bool remember,
-                              LineBars& out);
     void bandReadout(Scene& scene, const Layout& layout) const;
     [[nodiscard]] PaneRect bandRectangle(const PaneRect& area) const;
     /// `text` cut to `width` in `role`'s face, with an ellipsis at its end
@@ -1537,6 +1554,10 @@ private:
     /// axis's own over `extent` pixels.
     [[nodiscard]] TickSet ticksOn(FigureAxis axis, double extent, bool up,
                                   const TickStyle& style) const;
+    /// What the numbers of any axis are spaced by: the style's, and what the
+    /// host's measure says of a digit and of a number.
+    [[nodiscard]] TickStyle tickStyle() const;
+    [[nodiscard]] double widthOf(const TickLabel& label) const;
     Camera camera_;
     FigureSettings settings_;
     std::vector<LineSettings> lines_;

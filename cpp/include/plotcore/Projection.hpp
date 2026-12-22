@@ -338,6 +338,13 @@ struct PlotAxis
     /// is for the whole.
     double closerStep = 1.0;
 
+    /// Whether x runs one way along every line drawn against this, equal ones
+    /// allowed, and each is a number as far as the axis reaches. A time base
+    /// need not, so a line against one is walked from end to end, for what is
+    /// on the pane and for what is nearest to the pointer; said of one that
+    /// does, both are a bisection and the few samples about it.
+    bool ordered = false;
+
     [[nodiscard]] bool explicitX() const
     {
         return (values != nullptr || time != nullptr) && count > 0;

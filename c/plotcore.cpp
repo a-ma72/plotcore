@@ -2277,8 +2277,15 @@ plotcore_status plotcore_set_style(plotcore_figure* figure, const char* name, do
 plotcore_status plotcore_set_text_measure(plotcore_figure* figure, plotcore_text_width width,
                                           plotcore_text_height height, void* context)
 {
+    return plotcore_set_text_measure_digits(figure, width, height, nullptr, context);
+}
+
+plotcore_status plotcore_set_text_measure_digits(plotcore_figure* figure, plotcore_text_width width,
+                                                 plotcore_text_height height,
+                                                 plotcore_text_height digits, void* context)
+{
     PLOTCORE_NEED(figure)
-    if ((width == nullptr) != (height == nullptr)) {
+    if ((width == nullptr) != (height == nullptr) || (width == nullptr && digits != nullptr)) {
         return fail(PLOTCORE_ERROR_ARGUMENT, "a measure is both a width and a height");
     }
     return guarded([&] {
@@ -2289,6 +2296,11 @@ plotcore_status plotcore_set_text_measure(plotcore_figure* figure, plotcore_text
             };
             measure.height = [height, context](TextRole role) {
                 return height(context, static_cast<int32_t>(role));
+            };
+        }
+        if (digits != nullptr) {
+            measure.digits = [digits, context](TextRole role) {
+                return digits(context, static_cast<int32_t>(role));
             };
         }
         figure->figure.setMeasure(std::move(measure));

@@ -2231,3 +2231,74 @@ TEST_CASE("a solid stretch runs into its dashes without a gap, and a sample alon
     REQUIRE(runs[5].count == 1);
     REQUIRE(points[static_cast<std::size_t>(runs[5].first)].y() == Approx(5.0));
 }
+
+TEST_CASE("an axis that says it is in order is read as one that is walked whole", "[plot][time]")
+{
+    // The same pictures and the same nearest samples, of lines with gaps and
+    // equal times, up and down, and of one longer than its time base.
+    unsigned state = 7;
+    const auto random = [&] {
+        state = state * 1103515245u + 12345u;
+        return static_cast<double>((state >> 16) & 0x7fff) / 32767.0;
+    };
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (int round = 0; round < 200; ++round) {
+        const bool up = round % 2 == 0;
+        const int count = 1 + static_cast<int>(random() * 300.0);
+        std::vector<double> times;
+        std::vector<double> values;
+        double at = 1.0;
+        for (int i = 0; i < count; ++i) {
+            at += random() < 0.3 ? 0.0 : random();
+            times.push_back(up ? at : 400.0 - at);
+            values.push_back(random() < 0.1 ? nan : random());
+        }
+        if (round % 3 == 0) {
+            values.resize(static_cast<std::size_t>(count) + 9, 0.5);
+        }
+        plotcore::PlotAxis whole;
+        whole.values = times.data();
+        whole.count = count;
+        plotcore::PlotAxis ordered = whole;
+        ordered.ordered = true;
+        const double low = random() * 200.0;
+        plotcore::PlotView view = paneOver(low, low + 0.5 + random() * 150.0, -0.2, 1.2);
+        view.xLog = round % 5 == 0;
+        const plotcore::PlotLine line = lineOver(values);
+
+        const Projected a = project(line, whole, view);
+        const Projected b = project(line, ordered, view);
+        const auto onPane = [&](const Projected& of) {
+            std::vector<plotcore::Point> seen;
+            for (const plotcore::PlotRun& run : of.runs) {
+                for (int i = run.first; i < run.first + run.count; ++i) {
+                    const plotcore::Point& point = of.points[static_cast<std::size_t>(i)];
+                    if (point.x() >= 0.0 && point.x() <= view.width) {
+                        seen.push_back(point);
+                    }
+                }
+            }
+            return seen;
+        };
+        CHECK(onPane(a) == onPane(b));
+        CHECK(b.points.size() <= onPane(b).size() + 4);
+
+        for (int i = 0; i < 8; ++i) {
+            const double px = random() * view.width;
+            const double py = random() * view.height;
+            const auto near = [&](const plotcore::PlotAxis& axis) {
+                return plotcore::nearestSample(std::span<const plotcore::PlotLine>(&line, 1),
+                                               std::span<const plotcore::PlotAxis>(&axis, 1), view,
+                                               px, py);
+            };
+            const auto one = near(whole);
+            const auto other = near(ordered);
+            REQUIRE(one.has_value() == other.has_value());
+            if (one.has_value()) {
+                CHECK(one->element == other->element);
+                CHECK(one->px == other->px);
+                CHECK(one->py == other->py);
+            }
+        }
+    }
+}

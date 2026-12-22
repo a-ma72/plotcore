@@ -1044,6 +1044,7 @@ type HeightFn = Box<dyn Fn(TextRole) -> f64 + Send>;
 struct Measure {
     width: WidthFn,
     height: HeightFn,
+    digits: Option<HeightFn>,
 }
 
 unsafe extern "C" fn measure_width(
@@ -1066,6 +1067,13 @@ unsafe extern "C" fn measure_height(context: *mut c_void, role: i32) -> c_double
     let measure = unsafe { &*context.cast::<Measure>() };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (measure.height)(TextRole::of(role))))
         .unwrap_or(0.0)
+}
+
+unsafe extern "C" fn measure_digits(context: *mut c_void, role: i32) -> c_double {
+    // SAFETY: as measure_width.
+    let measure = unsafe { &*context.cast::<Measure>() };
+    let digits = || measure.digits.as_ref().map_or(0.0, |digits| digits(TextRole::of(role)));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(digits)).unwrap_or(0.0)
 }
 
 // --- the figure --------------------------------------------------------------------------
@@ -2196,15 +2204,34 @@ impl Figure {
             self.measure = None;
             return check(status);
         };
-        let boxed = Box::new(Measure { width, height });
+        self.measured_by(Measure { width, height, digits: None })
+    }
+
+    /// The same with how tall a digit is in each role, which is less than the
+    /// line it is on: how close the numbers up an axis can be. Without it it
+    /// is taken for three fifths of the line.
+    pub fn set_text_measure_digits(
+        &mut self,
+        width: WidthFn,
+        height: HeightFn,
+        digits: HeightFn,
+    ) -> Result<()> {
+        self.measured_by(Measure { width, height, digits: Some(digits) })
+    }
+
+    fn measured_by(&mut self, measure: Measure) -> Result<()> {
+        let digits: sys::plotcore_text_height =
+            if measure.digits.is_some() { Some(measure_digits) } else { None };
+        let boxed = Box::new(measure);
         let context = std::ptr::from_ref::<Measure>(&boxed).cast_mut().cast::<c_void>();
         // SAFETY: the Box is held by the figure, so its address outlives every
         // call the library makes with it.
         let status = unsafe {
-            sys::plotcore_set_text_measure(
+            sys::plotcore_set_text_measure_digits(
                 self.raw(),
                 Some(measure_width),
                 Some(measure_height),
+                digits,
                 context,
             )
         };
@@ -2626,7 +2653,7 @@ mod tests {
             figure.scene().unwrap().lines[0].values.concat()
         };
         for figure in &mut figures {
-            figure.set_x_view(times[300_000], times[300_100]).unwrap();
+            figure.set_x_view(times[300_000], times[303_000]).unwrap();
         }
         let whole = drawn(&mut figures[0]);
         let read = drawn(&mut figures[1]);
@@ -2714,6 +2741,20 @@ mod tests {
         assert!(wide.area.x > narrow.area.x);
         figure.set_text_measure(None).unwrap();
         assert_eq!(figure.scene().unwrap().area, narrow.area);
+    }
+
+    #[test]
+    fn the_numbers_up_a_plot_are_as_close_as_its_digits_are_low() {
+        let mut figure = figure_of(&[ramp(1000, 0.0, 1.0)]);
+        let mut numbers = |digit: f64| {
+            let width = Box::new(|text: &str, _role| 6.0 * text.chars().count() as f64);
+            figure
+                .set_text_measure_digits(width, Box::new(|_| 30.0), Box::new(move |_| digit))
+                .unwrap();
+            figure.ticks_between(Axis::Y, 0.0, 999.0, 60.0).unwrap().len()
+        };
+        assert!(numbers(4.0) > numbers(12.0));
+        assert!(numbers(12.0) >= 2);
     }
 
     #[test]

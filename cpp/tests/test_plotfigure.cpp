@@ -1715,6 +1715,65 @@ TEST_CASE("a band being drawn writes its corners and its lengths, clear of every
     REQUIRE(bare.bandLabels.empty());
 }
 
+TEST_CASE("a band of one axis writes that axis alone at its corners", "[figure][band]")
+{
+    Figure figure = figureOf({walk(50000), ramp(50000, 3.0, 0.5)});
+    FigureSettings settings = figure.settings();
+    settings.zoomModifiers = ZoomModifiers::Keycaps;
+    figure.setSettings(settings);
+    Modifiers shift;
+    shift.shift = true;
+    Modifiers control;
+    control.control = true;
+    const auto drawn = [&](const Modifiers& keys) {
+        const PaneRect a = figure.scene().area;
+        const Point from(std::round(a.x + a.width * 0.3), std::round(a.y + a.height * 0.3));
+        const Point to(std::round(a.x + a.width * 0.7), std::round(a.y + a.height * 0.7));
+        figure.press(from.x(), from.y(), Button::Right, keys);
+        figure.move(to.x(), to.y(), keys);
+        const Scene scene = figure.scene();
+        const Camera& camera = figure.camera();
+        auto labels = labelsOf(scene);
+        // What each corner would say of either axis.
+        const auto x = [&](const Point& p) { return figure.xNumber(camera.dataXAt(p.x(), p.y())); };
+        const auto y = [&](const Point& p) { return figure.yNumber(camera.dataYAt(p.y(), p.x())); };
+        const std::vector<std::string> says{x(from), x(to), y(from), y(to)};
+        // Put away unzoomed.
+        figure.move(from.x(), from.y(), keys);
+        figure.release(from.x(), from.y(), Button::Right, keys);
+        figure.resetView();
+        return std::pair(labels, says);
+    };
+    for (const bool flipped : {false, true}) {
+        settings.flipped = flipped;
+        figure.setSettings(settings);
+        const auto [ofX, inX] = drawn(control);
+        CHECK(ofX.at("start").text == inX[0]);
+        CHECK(ofX.at("end").text == inX[1]);
+        const auto [ofY, inY] = drawn(shift);
+        CHECK(ofY.at("start").text == inY[2]);
+        CHECK(ofY.at("end").text == inY[3]);
+        // One length each, of the axis it is of.
+        CHECK(ofX.size() == 3);
+        CHECK(ofY.size() == 3);
+        const auto [both, of] = drawn({});
+        CHECK(both.at("start").text == of[0] + ", " + of[2]);
+        CHECK(both.at("end").text == of[1] + ", " + of[3]);
+    }
+    // With an axis for each line a height has no number that is all of
+    // theirs, and a time is still one.
+    settings.flipped = false;
+    figure.setSettings(settings);
+    for (int line = 0; line < 2; ++line) {
+        LineSettings own = figure.lineSettings(line);
+        own.ownAxis = true;
+        figure.setLineSettings(line, own);
+    }
+    const auto [ofX, inX] = drawn(control);
+    CHECK(ofX.at("start").text == inX[0]);
+    CHECK(drawn(shift).first.empty());
+}
+
 TEST_CASE("the legend on the plot names twelve lines and counts the rest", "[figure]")
 {
     std::vector<std::vector<double>> many;
@@ -6037,6 +6096,43 @@ TextMeasure evenMeasure()
 
 } // namespace
 
+TEST_CASE("a low plot's numbers are as close as its digits are tall, and no closer", "[axes]")
+{
+    std::vector<double> values(500);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = 9.0 + 21.5 * static_cast<double>(i) / 499.0;
+    }
+    Figure figure;
+    (void)figure.plot().addLine(values.data(), values.size(), "altitude");
+    const auto apart = [&](double digit, double height) {
+        TextMeasure measure = evenMeasure();
+        measure.digits = [digit](TextRole) { return digit; };
+        figure.setMeasure(measure);
+        figure.setSize(800.0, height);
+        const Scene scene = figure.scene();
+        std::vector<double> ys;
+        for (const TextItem& item : scene.texts()) {
+            if (item.role == TextRole::Tick && item.at.x() < scene.area.x) {
+                ys.push_back(item.at.y());
+            }
+        }
+        std::sort(ys.begin(), ys.end());
+        double least = 1e9;
+        for (std::size_t i = 1; i < ys.size(); ++i) {
+            least = std::min(least, ys[i] - ys[i - 1]);
+        }
+        INFO(digit << " px digits, " << height << " px high: " << ys.size() << " numbers");
+        // Half a pixel at each: they are where pixels are.
+        CHECK(least >= digit * 1.25 - 1.0);
+        return ys.size();
+    };
+    CHECK(apart(8.0, 84.0) >= 4);
+    CHECK(apart(4.0, 60.0) > apart(8.0, 60.0));
+    CHECK(apart(16.0, 84.0) < apart(8.0, 84.0));
+    // With room for all there are as many whatever they are like.
+    CHECK(apart(4.0, 600.0) == apart(16.0, 600.0));
+}
+
 TEST_CASE("a scatter's labels are drawn beside its points, and move with them", "[points][labels]")
 {
     // Nine points far apart: every one labelled.
@@ -7774,4 +7870,92 @@ TEST_CASE("an edge around a line is the line again, wider and under it", "[figur
     CHECK(edge.runs == drawn.runs);
     CHECK(edge.markers.empty());
     CHECK(edge.triangles.size() == drawn.triangles.size());
+}
+
+TEST_CASE("many lines drawn at once are the lines drawn one after another", "[figure][parallel]")
+{
+    // Whether a source says its lines may be asked about at once is all the
+    // two figures differ in.
+    struct OneByOne : Plot
+    {
+        [[nodiscard]] bool concurrent(int) const override { return false; }
+    };
+    constexpr int kLines = 60;
+    constexpr long long kLong = 30000;
+    OneByOne apart;
+    Figure one;
+    Figure many;
+    one.setSource(&apart);
+    const std::vector<double> time = [] {
+        std::vector<double> out = ramp(kLong, 0.0, 1.0);
+        for (long long i = kLong / 2; i < kLong; ++i) {
+            out[static_cast<std::size_t>(i)] += 500.0;
+        }
+        return out;
+    }();
+    for (int k = 0; k < kLines; ++k) {
+        const std::vector<double> values = walk(k % 7 == 0 ? 90 : kLong, 200 + 31 * k);
+        for (Plot* plot : {static_cast<Plot*>(&apart), &many.plot()}) {
+            const int line = plot->addLine(values.data(), static_cast<long long>(values.size()),
+                                           "line " + std::to_string(k));
+            if (k % 3 == 0) {
+                plot->setLineTime(line, time.data(), kLong);
+            }
+        }
+        LineSettings own;
+        own.steps = k % 4 == 0;
+        own.ownAxis = k % 11 == 0;
+        if (k % 5 == 0) {
+            own.valueColours = {{-50.0, Rgba::of(0.0, 0.0, 1.0, 1.0)},
+                                {300.0, Rgba::of(1.0, 0.0, 0.0, 1.0)}};
+            own.casingWidth = 0.75;
+            own.casing = Rgba::of(1.0, 1.0, 1.0, 0.4);
+        }
+        one.setLineSettings(k, own);
+        many.setLineSettings(k, own);
+    }
+    REQUIRE(many.plot().concurrent(0));
+
+    for (const LineDrawing drawing :
+         {LineDrawing::Adaptive, LineDrawing::Bars, LineDrawing::Stroke}) {
+        for (Figure* figure : {&one, &many}) {
+            figure->setSize(900, 500, 1.5);
+            FigureSettings settings = figure->settings();
+            settings.drawing = drawing;
+            figure->setSettings(settings);
+        }
+        // Whole, closer, and moved by a little, which goes by what was drawn
+        // before it.
+        for (const Span x : {Span{0.0, 30500.0}, Span{14000.0, 15900.0}, Span{14013.0, 15913.0},
+                             Span{40.0, 130.0}}) {
+            one.setXView(x.low, x.high);
+            many.setXView(x.low, x.high);
+            const Scene a = one.scene();
+            const Scene b = many.scene();
+            REQUIRE(a.lines.size() == b.lines.size());
+            REQUIRE(a.lines.size() >= static_cast<std::size_t>(kLines));
+            REQUIRE(a.legend.size() == b.legend.size());
+            for (std::size_t k = 0; k < a.lines.size(); ++k) {
+                const DrawnLine& p = a.lines[k];
+                const DrawnLine& q = b.lines[k];
+                CHECK(p.line == q.line);
+                CHECK(p.casing == q.casing);
+                CHECK(p.colour == q.colour);
+                CHECK(p.width == q.width);
+                CHECK(p.y.low == q.y.low);
+                CHECK(p.y.high == q.y.high);
+                // Not shown when they differ: thousands of points.
+                CHECK((p.runs == q.runs));
+                CHECK((p.bars == q.bars));
+                CHECK((p.triangles == q.triangles));
+                CHECK((p.markers == q.markers));
+                CHECK((p.shades.size() == q.shades.size()));
+            }
+            for (std::size_t k = 0; k < a.legend.size(); ++k) {
+                CHECK(a.legend[k].name == b.legend[k].name);
+                CHECK(a.legend[k].line == b.legend[k].line);
+            }
+        }
+    }
+    CHECK(many.plot().columnsFolded() == apart.columnsFolded());
 }

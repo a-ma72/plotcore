@@ -173,6 +173,9 @@ void PlotWidget::applyMeasure()
         return QFontMetricsF(roleFont(role)).horizontalAdvance(QString::fromStdString(text));
     };
     measure.height = [this](TextRole role) { return QFontMetricsF(roleFont(role)).height(); };
+    measure.digits = [this](TextRole role) {
+        return QFontMetricsF(roleFont(role)).tightBoundingRect(QStringLiteral("0")).height();
+    };
     figure_.setMeasure(std::move(measure));
 }
 

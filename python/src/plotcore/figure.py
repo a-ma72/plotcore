@@ -925,9 +925,12 @@ class Figure:
                                       float(pixel_ratio)))
 
     def set_text_measure(self, width: Optional[Callable[[str, TextRole], float]],
-                         height: Optional[Callable[[TextRole], float]] = None) -> None:
+                         height: Optional[Callable[[TextRole], float]] = None,
+                         digits: Optional[Callable[[TextRole], float]] = None) -> None:
         """How the host measures text, in pane pixels; None to go back to an
-        approximation that needs no font."""
+        approximation that needs no font. `height` is a line's, and `digits`
+        how tall a digit on it is, which says how close the numbers up an axis
+        can be; without it, three fifths of the line."""
         if width is None or height is None:
             self._measure = None
             _check(_lib.plotcore_set_text_measure(self._handle, _native.TEXT_WIDTH(),
@@ -946,10 +949,17 @@ class Figure:
             except Exception:  # noqa: BLE001
                 return 0.0
 
+        def measure_digits(_context, role):
+            try:
+                return float(digits(TextRole(role)))
+            except Exception:  # noqa: BLE001
+                return 0.0
+
         # Held by the figure: the C side calls these on every scene.
-        self._measure = (_native.TEXT_WIDTH(measure_width), _native.TEXT_HEIGHT(measure_height))
-        _check(_lib.plotcore_set_text_measure(self._handle, self._measure[0], self._measure[1],
-                                              None))
+        self._measure = (_native.TEXT_WIDTH(measure_width), _native.TEXT_HEIGHT(measure_height),
+                         _native.TEXT_HEIGHT(measure_digits) if digits is not None
+                         else _native.TEXT_HEIGHT())
+        _check(_lib.plotcore_set_text_measure_digits(self._handle, *self._measure, None))
 
     # --- gestures, in pane pixels with y down ------------------------------------
 

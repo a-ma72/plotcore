@@ -279,7 +279,7 @@ def test_a_time_base_read_through_a_reader_is_drawn_as_the_whole_one():
     assert x0 <= times[0] and x1 >= times[-1]
 
     for figure in figures:
-        figure.set_x_view(times[300_000], times[300_100])
+        figure.set_x_view(times[300_000], times[303_000])
     whole, read = (np.concatenate(figure.scene().lines[0].values) for figure in figures)
     assert len(whole) > 100
     np.testing.assert_array_equal(whole, read)
@@ -322,6 +322,18 @@ def test_the_host_s_measure_lays_the_frame_out():
     narrow = figure.scene()
     assert measured and isinstance(measured[0][1], plotcore.TextRole)
     assert wide.area.x > narrow.area.x, "wider numbers take a wider gutter"
+
+
+def test_the_numbers_up_a_plot_are_as_close_as_its_digits_are_low():
+    figure = figure_of(np.arange(1000.0))
+    figure.set_size(800, 120)
+
+    def numbers(digit):
+        figure.set_text_measure(lambda text, role: 6.0 * len(text), lambda role: 30.0,
+                                lambda role: digit)
+        return len(figure.ticks_between("y", 0, 999, 60))
+
+    assert numbers(4.0) > numbers(12.0) >= 2
 
 
 def test_a_view_written_down_reads_back():

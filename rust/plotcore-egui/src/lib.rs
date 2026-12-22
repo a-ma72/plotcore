@@ -143,6 +143,18 @@ fn button(b: PointerButton) -> Option<Button> {
 /// How many faces a scene is set in.
 const ROLES: usize = TextRole::ALL.len();
 
+/// How tall a digit of a font is: what is inked of it, and not the line it is
+/// on. For [`Figure::set_text_measure_digits`], where a host measures a figure
+/// of its own as a [`PlotView`] does.
+pub fn digit_height(ctx: &egui::Context, font: &FontId) -> f64 {
+    // egui knows of a glyph how many whole pixels it is in. Of a small one that
+    // is as much as a tenth too many.
+    const LARGE: f32 = 64.0;
+    let large = FontId::new(LARGE, font.family.clone());
+    let digit = ctx.fonts_mut(|f| f.layout_no_wrap("0".to_owned(), large, Color32::WHITE));
+    f64::from(digit.mesh_bounds.height() * font.size / LARGE)
+}
+
 fn role_slot(role: TextRole) -> usize {
     TextRole::ALL.iter().position(|r| *r == role).unwrap_or(0)
 }
@@ -236,8 +248,8 @@ impl PlotView {
         if self.measured.as_ref() == Some(&fonts) {
             return;
         }
-        let (across, down) = (fonts.clone(), fonts.clone());
-        let (wide, tall) = (ctx.clone(), ctx.clone());
+        let (across, down, digit) = (fonts.clone(), fonts.clone(), fonts.clone());
+        let (wide, tall, high) = (ctx.clone(), ctx.clone(), ctx.clone());
         let width =
             Box::new(move |text: &str, role: TextRole| {
                 let font = across[role_slot(role)].clone();
@@ -249,7 +261,8 @@ impl PlotView {
             let font = &down[role_slot(role)];
             f64::from(tall.fonts_mut(|f| f.row_height(font)))
         });
-        if self.figure.set_text_measure(Some((width, height))).is_ok() {
+        let digits = Box::new(move |role: TextRole| digit_height(&high, &digit[role_slot(role)]));
+        if self.figure.set_text_measure_digits(width, height, digits).is_ok() {
             self.measured = Some(fonts);
         }
     }
@@ -712,32 +725,50 @@ pub fn line_shapes(
         shapes.push(Shape::mesh(areas));
     }
 
-    for line in &scene.lines {
+    // What follows on one another as triangles is one mesh, for as many lines
+    // as that is: egui copies every mesh it is given into one of its own, which
+    // for a mesh a line is made room for again and again.
+    let mut mesh = Mesh::default();
+    let done = |mesh: &mut Mesh, shapes: &mut Vec<Shape>| {
+        if !mesh.vertices.is_empty() {
+            shapes.push(Shape::mesh(std::mem::take(mesh)));
+        }
+    };
+    for (k, line) in scene.lines.iter().enumerate() {
         let ink = colour(line.colour);
         let at = |p: [f64; 2]| if line.shades.is_empty() { ink } else { colour(line.colour_at(p)) };
         if let Some(image) = line.image.as_ref().filter(|_| line.kind != LineKind::Grid) {
             // A dense scatter, in its place among the lines.
+            done(&mut mesh, &mut shapes);
             shapes.push(blit(image, slot));
             slot += 1;
         }
+        if mesh.vertices.is_empty() {
+            reserve_for(&mut mesh, &scene.lines[k..], strokes);
+        }
         if !line.bars.is_empty() {
-            shapes.push(Shape::mesh(bars_mesh(line, offset, painter.pixels_per_point())));
+            bars_into(&mut mesh, line, offset, painter.pixels_per_point());
         }
         match strokes {
             Strokes::Triangles => {
-                let mut mesh = Mesh::default();
+                let first = mesh.vertices.len() as u32;
                 for p in &line.triangles {
                     mesh.colored_vertex(pos(offset, p[0], p[1]), at(*p));
                 }
-                mesh.indices = (0..mesh.vertices.len() as u32).collect();
-                shapes.push(Shape::mesh(mesh));
+                mesh.indices.extend(first..mesh.vertices.len() as u32);
             }
             Strokes::Feathered => {
+                if !line.runs.is_empty() {
+                    done(&mut mesh, &mut shapes);
+                }
                 for run in &line.runs {
                     let points: Vec<Pos2> = run.iter().map(|p| pos(offset, p[0], p[1])).collect();
                     shapes.push(Shape::line(points, stroke_of(line, offset)));
                 }
             }
+        }
+        if !line.markers.is_empty() {
+            done(&mut mesh, &mut shapes);
         }
         // A scatter's markers each in a colour of their own, when they have
         // one, in the order given: the later over the earlier.
@@ -755,8 +786,32 @@ pub fn line_shapes(
             );
         }
     }
+    done(&mut mesh, &mut shapes);
 
     shapes
+}
+
+/// Make room in `mesh` for the first of `lines` and those after it that go into
+/// the same one, so that it is made once and not grown.
+fn reserve_for(mesh: &mut Mesh, lines: &[DrawnLine], strokes: Strokes) {
+    let (mut corners, mut indices) = (0, 0);
+    for line in lines {
+        // A bar is seldom more than what covers its pixels whole and an end of
+        // it either way.
+        corners += line.bars.len() / 2 * 12;
+        indices += line.bars.len() / 2 * 18;
+        if strokes == Strokes::Triangles {
+            corners += line.triangles.len();
+            indices += line.triangles.len();
+        } else if !line.runs.is_empty() {
+            break;
+        }
+        if !line.markers.is_empty() {
+            break;
+        }
+    }
+    mesh.reserve_vertices(corners);
+    mesh.reserve_triangles(indices / 3);
 }
 
 /// What a line's runs are stroked with, the plot drawn `offset` from where its
@@ -780,6 +835,18 @@ pub fn stroke_of(line: &DrawnLine, offset: Vec2) -> PathStroke {
     })
 }
 
+/// The whole number at or below `v`, which is a place on a screen. `f32::floor`
+/// is a call where the processor is not said to have an instruction for it, and
+/// a frame of dense lines asks for a million.
+fn below(v: f32) -> f32 {
+    let toward_zero = v as i32 as f32;
+    if toward_zero > v {
+        toward_zero - 1.0
+    } else {
+        toward_zero
+    }
+}
+
 /// A run of device pixels from `from` to `to`, as the whole-pixel stretch of it
 /// and the part-covered pixel at each end: (start, end, how much is covered).
 fn device_spans(from: f32, to: f32) -> impl Iterator<Item = (f32, f32, f32)> {
@@ -787,12 +854,19 @@ fn device_spans(from: f32, to: f32) -> impl Iterator<Item = (f32, f32, f32)> {
     // through a scale in f32 is seldom exactly on one, and a sliver of a pixel
     // would be painted as a quad of its own.
     const NEAR: f32 = 1.0 / 256.0;
-    let snap = |v: f32| if (v - v.round()).abs() < NEAR { v.round() } else { v };
+    let snap = |v: f32| {
+        let near = below(v + 0.5);
+        if (v - near).abs() < NEAR {
+            near
+        } else {
+            v
+        }
+    };
     let (from, to) = (snap(from), snap(to));
-    let (whole_from, whole_to) = (from.ceil(), to.floor());
+    let (whole_from, whole_to) = (-below(-from), below(to));
     let spans = if whole_from > whole_to {
         // Inside one pixel, touching neither of its edges.
-        [(from.floor(), from.floor() + 1.0, to - from), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
+        [(below(from), below(from) + 1.0, to - from), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]
     } else {
         [
             (whole_from - 1.0, whole_from, whole_from - from),
@@ -803,7 +877,7 @@ fn device_spans(from: f32, to: f32) -> impl Iterator<Item = (f32, f32, f32)> {
     spans.into_iter().filter(|&(start, end, cover)| end > start && cover > 0.0)
 }
 
-/// A line's bars as a mesh on device pixels.
+/// Add a line's bars to a mesh, on device pixels.
 ///
 /// A mesh is not antialiased, so what QPainter works out for itself is written
 /// down here: the pixel each end of a bar part covers is a quad of its own, at
@@ -811,47 +885,107 @@ fn device_spans(from: f32, to: f32) -> impl Iterator<Item = (f32, f32, f32)> {
 /// gently sloping stretch of line, every bar of which is about a pixel tall, is
 /// a staircase. The offset is put on a device pixel first, because a widget may
 /// sit between two, and every bar would then be between two as well.
-fn bars_mesh(line: &DrawnLine, offset: Vec2, pixels_per_point: f32) -> Mesh {
+fn bars_into(mesh: &mut Mesh, line: &DrawnLine, offset: Vec2, pixels_per_point: f32) {
     let scale = pixels_per_point;
     let origin = (offset * scale).round();
-    let mut mesh = Mesh::default();
-    let ink = colour(line.colour);
-    let at = |p: Pos2| {
-        if line.shades.is_empty() {
-            return ink;
+    let covered = |ink: Color32, cover: f32| {
+        if cover == 1.0 {
+            ink
+        } else {
+            ink.gamma_multiply(cover)
         }
-        let p = p - origin / scale;
-        colour(line.colour_at([f64::from(p.x), f64::from(p.y)]))
     };
+    let ink = colour(line.colour);
+    let mut inks = (!line.shades.is_empty()).then(|| Inks::new(line, origin, scale));
+    // The end of the last quad: its left corner, the right one after it, and
+    // where and how much of it there is. A bar that is cut where its colours
+    // change goes on from there, with the same two corners.
+    let mut last: Option<(u32, [f32; 4])> = None;
+    let mut end = |mesh: &mut Mesh, [x0, x1, y, cover]: [f32; 4], one: Color32| {
+        if let Some((first, _)) = last.filter(|(_, there)| *there == [x0, x1, y, cover]) {
+            return first;
+        }
+        let first = mesh.vertices.len() as u32;
+        // Each corner in the colour it is at; two at one height are in the
+        // same, unless the colours go across.
+        let [a, b] = match &mut inks {
+            None => [one, one],
+            Some(inks) if line.shades_across => [x0, x1].map(|x| covered(inks.at(x), cover)),
+            Some(inks) => [covered(inks.at(y), cover); 2],
+        };
+        mesh.colored_vertex(Pos2::new(x0 / scale, y / scale), a);
+        mesh.colored_vertex(Pos2::new(x1 / scale, y / scale), b);
+        last = Some((first, [x0, x1, y, cover]));
+        first
+    };
+    // The pieces of one bar are all as wide.
+    let mut wide = [f64::NAN; 2];
+    let mut across = [(0.0, 0.0, 0.0); 3];
+    let mut parts = 0;
     for corners in line.bars.chunks_exact(2) {
-        let across = device_spans(
-            origin.x + corners[0][0] as f32 * scale,
-            origin.x + corners[1][0] as f32 * scale,
-        );
-        for (x0, x1, cover_x) in across {
+        if wide != [corners[0][0], corners[1][0]] {
+            wide = [corners[0][0], corners[1][0]];
+            let [from, to] = wide.map(|x| origin.x + x as f32 * scale);
+            parts = 0;
+            for part in device_spans(from, to) {
+                across[parts] = part;
+                parts += 1;
+            }
+        }
+        for &(x0, x1, cover_x) in &across[..parts] {
             let along = device_spans(
                 origin.y + corners[0][1] as f32 * scale,
                 origin.y + corners[1][1] as f32 * scale,
             );
             for (y0, y1, cover_y) in along {
-                let quad = Rect::from_min_max(
-                    Pos2::new(x0 / scale, y0 / scale),
-                    Pos2::new(x1 / scale, y1 / scale),
-                );
-                // Each corner in the colour it is at, which for a line of one
-                // colour is the one.
-                let first = mesh.vertices.len() as u32;
-                for p in
-                    [quad.left_top(), quad.right_top(), quad.left_bottom(), quad.right_bottom()]
-                {
-                    mesh.colored_vertex(p, at(p).gamma_multiply(cover_x * cover_y));
-                }
-                mesh.add_triangle(first, first + 1, first + 2);
-                mesh.add_triangle(first + 2, first + 1, first + 3);
+                let cover = cover_x * cover_y;
+                let one = covered(ink, cover);
+                let top = end(mesh, [x0, x1, y0, cover], one);
+                let bottom = end(mesh, [x0, x1, y1, cover], one);
+                mesh.add_triangle(top, top + 1, bottom);
+                mesh.add_triangle(bottom, top + 1, bottom + 1);
             }
         }
     }
-    mesh
+}
+
+/// The colours of a line that is coloured by its values, by the device pixel
+/// they begin at along the way they change: every corner of a bar is at one,
+/// and a dense line has a thousand corners at each.
+struct Inks<'a> {
+    line: &'a DrawnLine,
+    /// The place in the scene of a device pixel is `(pixel - origin) / scale`.
+    origin: f32,
+    scale: f32,
+    first: f32,
+    held: Vec<Option<Color32>>,
+}
+
+impl<'a> Inks<'a> {
+    fn new(line: &'a DrawnLine, origin: Vec2, scale: f32) -> Self {
+        let (axis, origin) = if line.shades_across { (0, origin.x) } else { (1, origin.y) };
+        let least = line.bars.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+        let first = below(origin + least as f32 * scale) - 1.0;
+        Inks { line, origin, scale, first, held: Vec::new() }
+    }
+
+    fn at(&mut self, pixel: f32) -> Color32 {
+        /// More than the pixels of any screen, for a bar that is where none is.
+        const MOST: usize = 1 << 16;
+        let k = (pixel - self.first) as usize;
+        if let Some(Some(ink)) = self.held.get(k) {
+            return *ink;
+        }
+        let place = f64::from(pixel / self.scale - self.origin / self.scale);
+        let ink = colour(self.line.colour_at([place, place]));
+        if k < MOST {
+            if self.held.len() <= k {
+                self.held.resize(k + 1, None);
+            }
+            self.held[k] = Some(ink);
+        }
+        ink
+    }
 }
 
 #[cfg(test)]
@@ -931,7 +1065,8 @@ mod tests {
         frame(&ctx, &mut view, vec![]);
         let line = &view.last_scene().unwrap().lines[0];
         assert!(!line.bars.is_empty());
-        let mesh = bars_mesh(line, Vec2::ZERO, 1.0);
+        let mut mesh = Mesh::default();
+        bars_into(&mut mesh, line, Vec2::ZERO, 1.0);
         let at = |y: f32| line.colour_at([0.0, f64::from(y)]);
         let whole = mesh.vertices.iter().filter(|v| v.color.a() == 255);
         for vertex in whole {
@@ -939,6 +1074,39 @@ mod tests {
         }
         let inks: std::collections::HashSet<_> = mesh.vertices.iter().map(|v| v.color).collect();
         assert!(inks.len() > 20, "{}", inks.len());
+        // Where it is cut two pieces have the same corners: fewer than four each.
+        assert!(mesh.vertices.len() < mesh.indices.len() / 6 * 4 - line.bars.len() / 4);
+    }
+
+    #[test]
+    fn dense_lines_that_follow_one_another_are_one_mesh() {
+        let ctx = egui::Context::default();
+        let dense = |of: f64| (0..200_000).map(|i| (i as f64 * of).sin()).collect::<Vec<_>>();
+        let few = || (0..40).map(|i| (f64::from(i) * 0.2).sin()).collect::<Vec<_>>();
+        // The one in the middle is a stroke, which egui makes the triangles of or plotcore does.
+        for (middle, strokes, meshes) in [
+            (dense(0.9), Strokes::Triangles, 1),
+            (dense(0.9), Strokes::Feathered, 1),
+            (few(), Strokes::Triangles, 1),
+            (few(), Strokes::Feathered, 2),
+        ] {
+            let step = 200_000.0 / middle.len() as f64;
+            let mut view = view_of(&[dense(0.7), middle, dense(1.1)]);
+            view.figure.set_line_index_axis(1, 0.0, step).unwrap();
+            view.figure.set_text("drawing", "adaptive").unwrap();
+            view.figure.set_bool("markers", false).unwrap();
+            view.strokes = strokes;
+            let shapes = frame(&ctx, &mut view, vec![]);
+            let made = shapes.iter().filter(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => {
+                    // Room was made for it once, and not much more than it takes.
+                    assert!(mesh.vertices.capacity() < mesh.vertices.len() * 2);
+                    true
+                }
+                _ => false,
+            });
+            assert_eq!(made.count(), meshes, "{strokes:?} {step}");
+        }
     }
 
     #[test]
@@ -955,6 +1123,18 @@ mod tests {
         assert_eq!(meshes, 1, "the line is plotcore's own triangles");
         // egui measured the numbers: the left gutter is as wide as they are.
         assert!(scene.area.x > 0.0 && scene.texts().next().is_some());
+    }
+
+    #[test]
+    fn a_digit_is_measured_without_the_line_it_is_on() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let font = FontId::monospace(12.0);
+            let digit = digit_height(ui.ctx(), &font);
+            let line = f64::from(ui.ctx().fonts_mut(|f| f.row_height(&font)));
+            assert!(digit > 7.5 && digit < 9.5 && digit < 0.8 * line, "{digit} of {line}");
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
@@ -1044,11 +1224,17 @@ mod tests {
         let scene = view.last_scene().expect("a frame was painted");
         let line = &scene.lines[0];
         assert!(!line.bars.is_empty() && !line.triangles.is_empty());
-        let meshes = shapes
+        let corners: Vec<usize> = shapes
             .iter()
-            .filter(|clipped| matches!(&clipped.shape, Shape::Mesh(m) if !m.vertices.is_empty()))
-            .count();
-        assert_eq!(meshes, 2, "the bars, and the stroke beside them");
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => Some(mesh.vertices.len()),
+                _ => None,
+            })
+            .collect();
+        let mut bars = Mesh::default();
+        bars_into(&mut bars, line, Vec2::ZERO, 1.0);
+        let both = bars.vertices.len() + line.triangles.len();
+        assert_eq!(corners, [both], "the bars, and the stroke beside them");
     }
 
     #[test]

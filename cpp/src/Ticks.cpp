@@ -7,6 +7,7 @@
 #include "plotcore/Format.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -243,20 +244,127 @@ std::vector<double> ticksBetween(double low, double high, double step)
     return found;
 }
 
+// How far apart the numbers of an axis have to be, from the middle of one
+// to the middle of the next.
+//
+// Up the side of a pane a number takes what its digits are high, which is
+// not the line they are on: a line has room above and below it for what no
+// number has, and eight of them are half as high again as eight numbers.
+// Along the bottom it takes its length, and the longest counts.
+//
+// What has to be clear between two is in digits as well: a quarter of the
+// height of one between two that are over one another, and one and a half
+// across between two that are beside one another, or they read as one number
+// with a gap in it.
+//
+// Nought where nobody has measured: such an axis is numbered as the viewer's
+// was, room or no room.
+double tickRoom(const std::vector<TickLabel>& labels, bool vertical, const TickStyle& style)
+{
+    if (vertical) {
+        const bool raised = std::any_of(labels.begin(), labels.end(),
+                                        [](const TickLabel& l) { return !l.exponent.empty(); });
+        return style.digitHeight * 1.25 + (raised ? style.exponentRise : 0.0);
+    }
+    if (!style.width) {
+        return 0.0;
+    }
+    double widest = 0.0;
+    for (const TickLabel& label : labels) {
+        widest = std::max(widest, style.width(label));
+    }
+    return widest + 1.5 * style.width(TickLabel{"0", "", "0"});
+}
+
 // matplotlib's `get_tick_space`: how many labels an axis has room for,
 // from its length.
 //
-// Two lines of type per label up the side, and three characters' worth
-// along the bottom, where a label is as wide as it is long -- matplotlib's
-// own two constants over its own font size. Clipped to 2..9 the way
-// `LogLocator` clips it, which is the whole range it ever asks for: never
-// fewer than two (one number says nothing about a scale) and never more
-// than nine (a power of ten per label past that is a column of them).
-int logTickRoom(double extent, bool vertical, double fontPixels)
+// Clipped to 2..9 the way `LogLocator` clips it, which is the whole range
+// it ever asks for: never fewer than two (one number says nothing about a
+// scale) and never more than nine (a power of ten per label past that is a
+// column of them). What a label takes is `room`: as measured, or else two
+// lines of type up the side and three characters along the bottom, which is
+// what matplotlib reckons with.
+int logTickRoom(double extent, double room)
 {
-    const double per = (vertical ? 2.0 : 3.0) * fontPixels;
-    const double room = std::floor(std::max(0.0, extent) / per);
-    return static_cast<int>(std::max(2.0, std::min(9.0, std::isnan(room) ? 9.0 : room)));
+    const double many = std::floor(std::max(0.0, extent) / room);
+    return static_cast<int>(std::max(2.0, std::min(9.0, std::isnan(many) ? 9.0 : many)));
+}
+
+// The numbers of a linear axis `step` apart, written.
+std::vector<TickLabel> written(const std::vector<double>& values, double low, double high)
+{
+    std::vector<TickLabel> out;
+    out.reserve(values.size());
+    for (const double v : values) {
+        const std::string text = labelFor(v, low, high);
+        out.push_back(TickLabel{text, "", text});
+    }
+    return out;
+}
+
+// The step a linear axis is numbered at.
+//
+// It is a round one -- 1, 2 or 5 times a power of ten -- and the least of
+// those that gives no more numbers than the style asks for, with every number
+// clear of the next as they are measured. A pane with room for all it asks for
+// is numbered as niceStep says.
+//
+// Round steps are up to two and a half times apart, though. Of eight numbers
+// that leaves three steps from end to end or more; where there is room for
+// four it can leave one, and an axis with one number or two says little about
+// its scale. So where fewer than three are left a step is taken that is a
+// little less round, the least of those with room: it still adds up in the
+// head, and none of these is more than half as large again as the one before.
+//
+// It is steps that are counted and not the numbers in view. As a pane is
+// panned one of these goes at an end before another comes in, and an axis
+// would go back and forth between two steps.
+//
+// Where there is not room for two numbers it is the roundest with one in view.
+double linearStep(double low, double high, double extent, bool vertical, const TickStyle& style)
+{
+    constexpr std::array round{1.0, 2.0, 5.0};
+    constexpr std::array lessRound{1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0};
+    constexpr double enough = 3.0;
+    const double span = high - low;
+    if (!(span > 0.0) || !std::isfinite(span)) {
+        return 0.0;
+    }
+    const double least = span / std::max(1.0, static_cast<double>(style.target));
+    const double magnitude = std::pow(10.0, std::floor(std::log(least) / std::numbers::ln10));
+    const auto fits = [&](double step) {
+        const std::vector<TickLabel> labels = written(ticksBetween(low, high, step), low, high);
+        return step / span * extent >= tickRoom(labels, vertical, style);
+    };
+    // The least of some that fits; nought if none does that is in the axis once.
+    const auto fitting = [&](const auto& steps) {
+        for (const double power : {1.0, 10.0, 100.0}) {
+            for (const double by : steps) {
+                const double step = magnitude * (power * by);
+                if (least / magnitude <= power * by && (step > span || fits(step))) {
+                    return step > span ? 0.0 : step;
+                }
+            }
+        }
+        return 0.0;
+    };
+    const double step = fitting(round);
+    if (step > 0.0 && span / step >= enough) {
+        return step;
+    }
+    if (const double finer = fitting(lessRound); finer > 0.0) {
+        return finer;
+    }
+    for (const double power : {100.0, 10.0, 1.0}) {
+        for (const double by : {5.0, 2.0, 1.0}) {
+            const double one = magnitude * (power * by);
+            if (!ticksBetween(low, high, one).empty()) {
+                return one;
+            }
+        }
+    }
+    return 0.0;
 }
 
 // Whether `x` is a whole number, to within what a logarithm can be off
@@ -559,6 +667,56 @@ std::vector<double> factorsBetween(double low, double high, double factor)
     return found;
 }
 
+// Leave out of the numbers of a logarithmic axis those that would be written
+// over others. The multiples of a power are ever closer to one another the
+// nearer they are to the next, and matplotlib's rule for which are numbered
+// goes by how much of a power is in view and not by how large that is drawn.
+//
+// A power stays before any multiple of it, and of those 2 and 5 before the
+// others: 1, 2, 5, 10 are the steps of a linear axis too, and about evenly
+// apart here.
+void thinOut(TickSet& set, double low, double high, double base, double extent, bool vertical,
+             const TickStyle& style)
+{
+    const double room = tickRoom(set.texts, vertical, style);
+    const auto at = [&](double v) { return fractionOn(v, low, high, true, base) * extent; };
+    const std::size_t n = set.values.size();
+    bool clear = true;
+    for (std::size_t i = 1; i < n && clear; ++i) {
+        clear = at(set.values[i]) - at(set.values[i - 1]) >= room;
+    }
+    if (clear) {
+        return;
+    }
+    const auto rank = [&](double v) {
+        const double power = logOf(v, base);
+        if (nearInteger(power)) {
+            return 0;
+        }
+        const double times = v / std::pow(base, std::floor(power));
+        return std::abs(times - 2.0) < 1e-6 || std::abs(times - 5.0) < 1e-6 ? 1 : 2;
+    };
+    std::vector<bool> stays(n, false);
+    for (int wanted = 0; wanted < 3; ++wanted) {
+        for (std::size_t i = 0; i < n; ++i) {
+            bool free = rank(set.values[i]) == wanted;
+            for (std::size_t j = 0; j < n && free; ++j) {
+                free = !stays[j] || std::abs(at(set.values[i]) - at(set.values[j])) >= room;
+            }
+            stays[i] = stays[i] || free;
+        }
+    }
+    TickSet kept;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (stays[i]) {
+            kept.values.push_back(set.values[i]);
+            kept.texts.push_back(set.texts[i]);
+        }
+    }
+    set.values = std::move(kept.values);
+    set.texts = std::move(kept.texts);
+}
+
 // The values an axis is numbered at, what each one says, and every value
 // it carries a tick at whether numbered or not.
 //
@@ -574,14 +732,24 @@ std::vector<double> factorsBetween(double low, double high, double factor)
 // linear steps is ruled and read in them too.
 //
 // `extent` is the length of the axis on the pane, which is what decides
-// how many numbers it has room for; see logTickRoom.
+// how many numbers it has room for; see tickRoom.
 TickSet tickValues(double low, double high, bool logarithmic, double base, double extent,
                    bool vertical, const TickStyle& style)
 {
     TickSet set;
     if (logarithmic) {
-        const LogLocated located = logLocate(
-            low, high, base, logTickRoom(extent, vertical, style.fontPixels), style.target);
+        // As many powers as there is room for, each reckoned as wide as the
+        // wider of those at the ends.
+        const auto power = [&](double v) {
+            return logLabel(usableBase(base) && v > 0.0 ? std::pow(base, jsRound(logOf(v, base)))
+                                                        : v,
+                            base, {1.0}, 6)
+                .value_or(TickLabel{});
+        };
+        const double measured = tickRoom({power(low), power(high)}, vertical, style);
+        const double room = measured > 0.0 ? measured : (vertical ? 2.0 : 3.0) * style.fontPixels;
+        const LogLocated located =
+            logLocate(low, high, base, logTickRoom(extent, room), style.target);
         std::vector<double> all = located.majors;
         all.insert(all.end(), located.minors.begin(), located.minors.end());
         std::sort(all.begin(), all.end());
@@ -593,15 +761,21 @@ TickSet tickValues(double low, double high, bool logarithmic, double base, doubl
                 set.texts.push_back(*labels[i]);
             }
         }
+        thinOut(set, low, high, base, extent, vertical, style);
         set.ticks = all;
         set.logarithmic = !located.linear;
         set.fallback = located.linear;
         return set;
     }
-    set.values = ticksBetween(low, high, niceStep(high - low, style.target));
-    for (const double v : set.values) {
-        const std::string text = labelFor(v, low, high);
-        set.texts.push_back(TickLabel{text, "", text});
+    const double step = linearStep(low, high, extent, vertical, style);
+    set.values = ticksBetween(low, high, step);
+    set.texts = written(set.values, low, high);
+    if (set.values.size() > 1 &&
+        step / (high - low) * extent < tickRoom(set.texts, vertical, style)) {
+        // There is room for one, and two are as round.
+        const std::size_t middle = set.values.size() / 2;
+        set.values = {set.values[middle]};
+        set.texts = {set.texts[middle]};
     }
     set.ticks = set.values;
     return set;
@@ -679,29 +853,28 @@ int clockDecimals(double step)
 
 TickSet clockTicks(double low, double high, double extent, bool vertical, const TickStyle& style)
 {
-    TickSet set;
-    double step = clockStep(high - low, style.target);
-    if (!vertical && step > 0.0) {
-        // A clock is longer than most numbers, and a long recording's is
-        // eight characters before its fraction. The widest is at an end; a
-        // digit is some six tenths of the face across, and two labels need a
-        // character and a half between them.
-        for (double target = style.target; target > 2.0; target -= 1.0) {
-            step = clockStep(high - low, target);
-            const int decimals = clockDecimals(step);
-            const auto longest =
-                std::max(clockText(low, decimals).size(), clockText(high, decimals).size());
-            const double room = (static_cast<double>(longest) + 1.5) * 0.6 * style.fontPixels;
-            if (extent / room >= (high - low) / step) {
-                break;
-            }
-        }
+    // The closest that each of them can be read at. A clock is longer than
+    // most numbers, and a long recording's is eight characters before its
+    // fraction: where nobody has measured one, each is six tenths of the face.
+    TickStyle sized = style;
+    if (!sized.width) {
+        sized.width = [&style](const TickLabel& label) {
+            return 0.6 * style.fontPixels * textLength(label.text);
+        };
     }
-    const int decimals = clockDecimals(step);
-    set.values = ticksBetween(low, high, step);
-    for (const double v : set.values) {
-        const std::string text = clockText(v, decimals);
-        set.texts.push_back(TickLabel{text, "", text});
+    TickSet set;
+    for (double target = style.target; target >= 1.0; target -= 1.0) {
+        const double step = clockStep(high - low, target);
+        const int decimals = clockDecimals(step);
+        set.values = ticksBetween(low, high, step);
+        set.texts.clear();
+        for (const double v : set.values) {
+            const std::string text = clockText(v, decimals);
+            set.texts.push_back(TickLabel{text, "", text});
+        }
+        if (!(step > 0.0) || step / (high - low) * extent >= tickRoom(set.texts, vertical, sized)) {
+            break;
+        }
     }
     set.ticks = set.values;
     return set;
@@ -772,9 +945,19 @@ std::vector<double> gridValues(GridMode mode, double low, double high, double cu
                                  : ticksBetween(low, high, custom > 0.0 ? custom : 0.0);
     }
     if (!found.logarithmic) {
-        const int target =
-            mode == GridMode::Dense ? style.target * style.denseFactor : style.target;
+        if (mode == GridMode::Loose) {
+            return found.ticks;
+        }
+        const int target = style.target * style.denseFactor;
         std::vector<double> linear = ticksBetween(low, high, niceStep(high - low, target));
+        if (!found.fallback && found.ticks.size() > 1) {
+            const double step = found.ticks[1] - found.ticks[0];
+            // One of linearStep's own, which niceStep's do not go into: every
+            // number is on a rule, and so are the four between it and the next.
+            if (niceStep(step * (1.0 - 1e-9), 1.0) > step * (1.0 + 1e-6)) {
+                linear = ticksBetween(low, high, step / 5.0);
+            }
+        }
         if (!found.fallback) {
             return linear;
         }

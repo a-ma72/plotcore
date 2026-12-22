@@ -198,6 +198,16 @@ public:
     /// which is what a source that reads on a thread of its own wants.
     [[nodiscard]] virtual std::uint64_t generation() const { return 0; }
 
+    /// Whether what is asked of this line below may be asked on another thread
+    /// while others are asked about, each of one line alone. A figure of many
+    /// lines then draws them on as many threads as there are. No, for a source
+    /// that does not say so.
+    [[nodiscard]] virtual bool concurrent(int line) const
+    {
+        (void)line;
+        return false;
+    }
+
     // --- the picture -----------------------------------------------------------
     /// The line as it is drawn now, folded for the view and the pane, with the
     /// element of each extreme. Its arrays are the source's and must stay

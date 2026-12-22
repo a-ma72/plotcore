@@ -782,6 +782,13 @@ unsafe extern "C" {
         height: plotcore_text_height,
         context: *mut c_void,
     ) -> plotcore_status;
+    pub fn plotcore_set_text_measure_digits(
+        figure: *mut plotcore_figure,
+        width: plotcore_text_width,
+        height: plotcore_text_height,
+        digits: plotcore_text_height,
+        context: *mut c_void,
+    ) -> plotcore_status;
 
     // --- the pane and the gestures
     pub fn plotcore_set_size(

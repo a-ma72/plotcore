@@ -74,6 +74,16 @@ static double measureHeight(void* context, int32_t role)
     return role == PLOTCORE_TEXT_TITLE ? 18.0 : 13.0;
 }
 
+static int digits = 0;
+
+static double measureDigits(void* context, int32_t role)
+{
+    (void)context;
+    (void)role;
+    ++digits;
+    return 8.0;
+}
+
 static void contract(void)
 {
     CHECK(plotcore_abi_version() == PLOTCORE_ABI_VERSION);
@@ -439,6 +449,15 @@ static void contract(void)
     CHECK(widths > 0);
     plotcore_scene_free(scene);
     CHECK(plotcore_set_text_measure(figure, measureWidth, NULL, NULL) == PLOTCORE_ERROR_ARGUMENT);
+    /* ...and by how tall its digits are, where it says that too. */
+    digits = 0;
+    CHECK(plotcore_set_text_measure_digits(figure, measureWidth, measureHeight, measureDigits,
+                                           NULL) == PLOTCORE_OK);
+    scene = plotcore_scene_new(figure);
+    CHECK(digits > 0);
+    plotcore_scene_free(scene);
+    CHECK(plotcore_set_text_measure_digits(figure, NULL, NULL, measureDigits, NULL) ==
+          PLOTCORE_ERROR_ARGUMENT);
     CHECK(plotcore_set_text_measure(figure, NULL, NULL, NULL) == PLOTCORE_OK);
 
     /* A view written down reads back, and what is not one is refused. */
@@ -2189,7 +2208,7 @@ static void timeRead(void)
     double* b = malloc(kCapacity * sizeof(double));
     CHECK(a != NULL && b != NULL);
     for (int f = 0; f < 2; ++f) {
-        CHECK(plotcore_set_x_view(figures[f], timeData[300000], timeData[300100]) == PLOTCORE_OK);
+        CHECK(plotcore_set_x_view(figures[f], timeData[300000], timeData[303000]) == PLOTCORE_OK);
     }
     const int64_t takenA = runValues(figures[0], a, kCapacity);
     const int64_t takenB = runValues(figures[1], b, kCapacity);

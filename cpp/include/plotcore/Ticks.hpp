@@ -22,9 +22,14 @@
 //
 // What the QML takes from Theme -- a font's pixel size, how many rules a dense
 // grid aims for -- is a parameter here, because a library has no Theme.
+//
+// It departs from the QML where an axis has no room for the numbers it would
+// have there: here they are measured, and none is written over another. See
+// linearStep and tickRoom.
 
 #include "plotcore/Projection.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,12 +100,22 @@ struct Rule
 /// How the chrome around one axis is measured. The QML reads these off Theme.
 struct TickStyle
 {
-    /// Roughly how many ticks a linear axis carries. PlotSurface's eight.
+    /// Roughly how many ticks a linear axis carries where it has room for
+    /// them. PlotSurface's eight.
     int target = 8;
-    /// The tick face's pixel size, which logTickRoom() sizes a label by.
+    /// The tick face's pixel size, which the powers of a logarithmic axis and
+    /// a clock are sized by where nobody has measured them.
     double fontPixels = 10.0;
     /// How many times finer a dense grid is than a loose one.
     int denseFactor = 4;
+    /// What the host measured, in pixels: how wide a number is, its exponent
+    /// included; how tall its digits are, which is less than the line they are
+    /// on; and how much farther up an exponent beside them reaches. No number
+    /// is written over another then. Without them nobody knows how large one
+    /// is, and an axis is numbered as if there were room for all.
+    std::function<double(const TickLabel&)> width;
+    double digitHeight = 0.0;
+    double exponentRise = 0.0;
 };
 
 // --- where a value sits ---------------------------------------------------
@@ -128,10 +143,20 @@ struct TickStyle
 [[nodiscard]] std::string logLabelFor(double value);
 [[nodiscard]] std::string axisLabel(double value, double low, double high, bool logarithmic);
 [[nodiscard]] std::vector<double> ticksBetween(double low, double high, double step);
+/// How far apart the numbers of an axis have to be for each to be read on its
+/// own: as much as the largest of `labels` takes along the axis, and what has to
+/// be clear between that and the next. Nought where nothing was measured.
+[[nodiscard]] double tickRoom(const std::vector<TickLabel>& labels, bool vertical,
+                              const TickStyle& style);
+/// The step a linear axis `extent` pixels long is numbered at: the least round
+/// one at which its numbers are that far apart, and are no more than the
+/// style's target.
+[[nodiscard]] double linearStep(double low, double high, double extent, bool vertical,
+                                const TickStyle& style);
 
 // --- a logarithmic axis: matplotlib's locator ----------------------------
 
-[[nodiscard]] int logTickRoom(double extent, bool vertical, double fontPixels);
+[[nodiscard]] int logTickRoom(double extent, double room);
 [[nodiscard]] bool nearInteger(double x);
 [[nodiscard]] std::vector<double> logSubs(double base);
 [[nodiscard]] LogLocated logLocate(double low, double high, double base, int request, int target);

@@ -186,7 +186,7 @@ class PlotWidget(QWidget):
         self.setMinimumSize(160, 120)
         self._metrics: Dict[TextRole, QFontMetricsF] = {}
         self._selection = self.figure.selection_version
-        self.figure.set_text_measure(self._text_width, self._text_height)
+        self.figure.set_text_measure(self._text_width, self._text_height, self._digit_height)
         self._took_focus = False
         self._body: Optional[QImage] = None
         self._body_ratio = 0.0
@@ -229,6 +229,9 @@ class PlotWidget(QWidget):
 
     def _text_height(self, role: TextRole) -> float:
         return self._font_metrics(role).height()
+
+    def _digit_height(self, role: TextRole) -> float:
+        return self._font_metrics(role).tightBoundingRect("0").height()
 
     def changeEvent(self, event) -> None:  # noqa: N802
         # Also called while the widget is still being built, before there is

@@ -428,6 +428,89 @@ Point uprightPoint(const Point& onPane, const PlotView& view)
     return {view.height - onPane.y(), view.width - onPane.x()};
 }
 
+namespace {
+
+/// The first of a line's samples `[from, to)` that `reached` holds of, which
+/// holds of every one after it.
+template<typename Reached>
+std::int64_t firstOf(std::int64_t from, std::int64_t to, const Reached& reached)
+{
+    while (from < to) {
+        const std::int64_t middle = from + (to - from) / 2;
+        if (reached(middle)) {
+            to = middle;
+        }
+        else {
+            from = middle + 1;
+        }
+    }
+    return from;
+}
+
+/// The samples of a line whose x runs one way (PlotAxis::ordered).
+struct OrderedSamples
+{
+    const PlotLine& line;
+    const PlotAxis& axis;
+    /// How many of them have an x: none does past the end of the time base.
+    std::int64_t count = 0;
+    bool up = true;
+    /// Those whose x is of the axis's closer run. It is exact there and the
+    /// nearest of a coarser one before and after, so where the two meet x can
+    /// go back by a little: each of the three runs one way.
+    std::int64_t closerFrom = 0;
+    std::int64_t closerTo = 0;
+
+    OrderedSamples(const PlotLine& of, const PlotAxis& along) : line(of), axis(along)
+    {
+        count = firstOf(0, line.count, [&](std::int64_t i) { return std::isnan(x(i)); });
+        up = count == 0 || !(x(count - 1) < x(0));
+        if (line.xs == nullptr && axis.hasCloser() && axis.closerStep > 0.0) {
+            const auto place = [&](std::int64_t i) {
+                return timeIndex(positionOf(line, i), axis.closerStart, axis.closerStep,
+                                 axis.closerCount);
+            };
+            closerFrom = firstOf(0, count, [&](std::int64_t i) { return place(i) >= 0.0; });
+            closerTo = firstOf(closerFrom, count, [&](std::int64_t i) {
+                return place(i) >= static_cast<double>(axis.closerCount);
+            });
+        }
+    }
+
+    [[nodiscard]] double x(std::int64_t i) const { return xOf(line, axis, i); }
+
+    /// The first sample that is not before `at` in the way they run.
+    [[nodiscard]] std::int64_t reaching(double at) const
+    {
+        return first(at, [&](std::int64_t i) { return up ? x(i) >= at : x(i) <= at; });
+    }
+
+    /// ...and the first that is after it.
+    [[nodiscard]] std::int64_t past(double at) const
+    {
+        return first(at, [&](std::int64_t i) { return up ? x(i) > at : x(i) < at; });
+    }
+
+private:
+    template<typename Reached>
+    [[nodiscard]] std::int64_t first(double at, const Reached& reached) const
+    {
+        if (closerTo <= closerFrom) {
+            return firstOf(0, count, reached);
+        }
+        const auto before = [&](double a, double b) { return up ? a < b : a > b; };
+        if (before(at, x(closerFrom))) {
+            return firstOf(0, closerFrom, reached);
+        }
+        if (before(x(closerTo - 1), at)) {
+            return firstOf(closerTo, count, reached);
+        }
+        return firstOf(closerFrom, closerTo, reached);
+    }
+};
+
+} // namespace
+
 PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const PlotView& view,
                           std::vector<Point>& points, std::vector<PlotRun>& runs)
 {
@@ -514,7 +597,8 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
         // be evenly spaced, so neither the window narrowing nor the envelope
         // below applies to it: a pixel column would hold samples from all over
         // the line, and the extremes of that are an envelope of nothing. Every
-        // sample is drawn at its own x.
+        // sample is drawn at its own x -- of one that says it is monotonic,
+        // every sample in the window and one either side of it, as below.
         //
         // That is affordable because a line drawn against a time base is a
         // custom plot entry, and those are thinned on the way out of the file
@@ -524,7 +608,16 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
         // A line that states its own x comes here too, for the same reason and
         // with a better bound: it was folded to the pane's columns before it
         // was handed over, so it is two points a column at most.
-        for (std::int64_t i = 0; i < count; ++i) {
+        std::int64_t first = 0;
+        std::int64_t last = count - 1;
+        if (axis.ordered) {
+            const OrderedSamples samples(line, axis);
+            first =
+                std::max<std::int64_t>(samples.reaching(samples.up ? view.xMin : view.xMax) - 1, 0);
+            last =
+                std::min<std::int64_t>(samples.past(samples.up ? view.xMax : view.xMin), count - 1);
+        }
+        for (std::int64_t i = first; i <= last; ++i) {
             const double value = line.values[i];
             const double x = xOf(line, axis, i);
             if (!yMap.draws(value) || !xMap.draws(x)) {
@@ -828,6 +921,7 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
     double bestPx = 0.0;
     double bestPy = 0.0;
     long long bestElement = -1;
+    long long bestAt = -1;
 
     // Per line, because a line on an axis of its own is drawn through that
     // axis: snapping it through the common one would put the crosshair's dot
@@ -856,9 +950,12 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
         const double sx = xMap.fractionOf(x) * w;
         const double sy = h - yMap.fractionOf(value) * h;
         const double distance = (sx - px) * (sx - px) + (sy - py) * (sy - py);
-        if (distance < bestDistance) {
+        // Of two as near, the first of the line, whichever was come to first.
+        if (distance < bestDistance ||
+            (distance == bestDistance && index == bestLine && at < bestAt)) {
             bestDistance = distance;
             bestLine = index;
+            bestAt = at;
             bestX = x;
             bestY = value;
             bestPx = sx;
@@ -881,6 +978,30 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
 
         if (axis.explicitX() || line.xs != nullptr ||
             !(std::abs(line.positionStep * axis.step) > 0.0)) {
+            if (axis.ordered) {
+                // Outward from where the pointer is, either way until a sample
+                // is farther along than the nearest so far is altogether.
+                const OrderedSamples samples(line, axis);
+                const auto look = [&](long long at) {
+                    const double x = samples.x(at);
+                    if (xMap.draws(x)) {
+                        const double along = xMap.fractionOf(x) * w - px;
+                        if (along * along > bestDistance) {
+                            return false;
+                        }
+                    }
+                    if (std::isfinite(line.values[at])) {
+                        consider(index, at, x, line.values[at]);
+                    }
+                    return true;
+                };
+                const long long from = samples.reaching(wanted);
+                for (long long at = from; at < samples.count && look(at); ++at) {
+                }
+                for (long long at = from - 1; at >= 0 && look(at); --at) {
+                }
+                continue;
+            }
             // A time base need not be monotonic, so there is no index to solve
             // for and the line is searched. Affordable because a line drawn
             // against one is a custom plot entry, and those are thinned on the

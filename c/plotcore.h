@@ -864,6 +864,14 @@ PLOTCORE_API plotcore_status plotcore_set_style(plotcore_figure* figure, const c
 PLOTCORE_API plotcore_status plotcore_set_text_measure(plotcore_figure* figure,
                                                        plotcore_text_width width,
                                                        plotcore_text_height height, void* context);
+/* The same with how tall a digit is in each role, which is less than the line
+ * it is on: how close the numbers up an axis can be. plotcore_set_text_measure
+ * takes it for three fifths of the line, and so does a null here. */
+PLOTCORE_API plotcore_status plotcore_set_text_measure_digits(plotcore_figure* figure,
+                                                              plotcore_text_width width,
+                                                              plotcore_text_height height,
+                                                              plotcore_text_height digits,
+                                                              void* context);
 
 /* Number axis 0 (x) or 1 (y) with the host's words instead of its own: a tick
  * and a grid rule at each of `count` values in view, written as its label --

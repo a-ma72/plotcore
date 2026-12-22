@@ -1689,7 +1689,7 @@ LineExtent Plot::extent(int line) const
     if (held.extent.has_value()) {
         return *held.extent;
     }
-    ++wholeLineWalks_;
+    wholeLineWalks_.add(1);
     const Extremes all = extremesOver(drawnOf(held), 0, drawnOf(held).length);
     found.finite = all.found();
     found.minimum = all.lowest;
@@ -1744,7 +1744,7 @@ Span Plot::xExtent(int line) const
             held.timeSpan = held.readTime->span.value_or(Span{0.0, 0.0});
             return *held.timeSpan;
         }
-        ++wholeLineWalks_;
+        wholeLineWalks_.add(1);
         held.timeSpan = time->extent(count).value_or(Span{0.0, 0.0});
         return *held.timeSpan;
     }
@@ -1776,7 +1776,7 @@ double Plot::xPositiveMinimum(int line) const
             held.timePositive = held.readTime->positive;
             return *held.timePositive;
         }
-        ++wholeLineWalks_;
+        wholeLineWalks_.add(1);
         held.timePositive = time->positiveMinimum(held.length);
         return *held.timePositive;
     }
@@ -2071,6 +2071,14 @@ bool Plot::foldLog(Line& line) const
     return true;
 }
 
+bool Plot::concurrent(int line) const
+{
+    // What a line folds it keeps for itself. A reader is the host's, and may
+    // not expect to be called on a thread it does not know.
+    const Line& held = at(line);
+    return !held.reader && !held.readTime;
+}
+
 PlotLine Plot::drawLine(int line) const
 {
     const Line& held = at(line);
@@ -2253,7 +2261,7 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
             foldOf(fresh * at / of, fresh * (at + 1) / of);
         });
     }
-    columnsFolded_ += static_cast<long long>(fresh);
+    columnsFolded_.add(static_cast<long long>(fresh));
     held.barGrid = grid;
 
     DrawnColumns drawn;
@@ -2270,7 +2278,10 @@ PlotAxis Plot::drawAxis(int line) const
     PlotAxis axis;
     axis.start = startOf(held);
     axis.step = stepOf(held);
+    // A fold onto columns states each sample's x, along an even axis too.
+    axis.ordered = axis.step != 0.0;
     if (const TimeBase* time = timeOf(held)) {
+        axis.ordered = timeSorted(held, *time);
         // Held whole -- as values, or in stretches given back exactly -- so a
         // position is an element and its x is that element's time, exactly.
         axis.values = time->data();

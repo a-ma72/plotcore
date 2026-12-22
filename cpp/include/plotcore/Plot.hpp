@@ -36,6 +36,7 @@
 #include "plotcore/Pyramid.hpp"
 #include "plotcore/TimeBase.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -262,11 +263,12 @@ public:
     /// A figure asks all three once per line per frame, so each is kept until
     /// what it was worked out from changes. This is the count that holds them
     /// to it, because a duration measures the machine.
-    [[nodiscard]] long long wholeLineWalks() const { return wholeLineWalks_; }
+    [[nodiscard]] long long wholeLineWalks() const { return wholeLineWalks_.now(); }
 
     /// The line as it is drawn now: a fold of its pyramid for the view and
     /// the pane, with the element of each extreme. Its arrays are the plot's
     /// and are valid until the next call that is not const.
+    [[nodiscard]] bool concurrent(int line) const override;
     [[nodiscard]] PlotLine drawLine(int line) const override;
     /// The x axis that line is drawn against.
     [[nodiscard]] PlotAxis drawAxis(int line) const override;
@@ -274,7 +276,7 @@ public:
     /// folded on the same grid are kept, so a pan folds only what it uncovers.
     [[nodiscard]] DrawnColumns drawColumns(int line, const ColumnGrid& grid) const override;
     /// How many columns have been folded, for the tests to hold that to.
-    [[nodiscard]] long long columnsFolded() const { return columnsFolded_; }
+    [[nodiscard]] long long columnsFolded() const { return columnsFolded_.now(); }
     /// What a scatter's points are coloured by.
     [[nodiscard]] LineExtent valueExtent(int line) const override;
     /// A scatter's points, ordered for the scales asked -- again, when they
@@ -360,8 +362,25 @@ private:
     bool xLog_ = false;
     bool drawArriving_ = false;
     std::uint64_t generation_ = 1;
-    mutable long long wholeLineWalks_ = 0;
-    mutable long long columnsFolded_ = 0;
+    /// A count that lines drawn on several threads at once each add to.
+    class Count
+    {
+    public:
+        Count() = default;
+        Count(const Count& of) : count_(of.now()) {}
+        Count& operator=(const Count& of)
+        {
+            count_.store(of.now(), std::memory_order_relaxed);
+            return *this;
+        }
+        void add(long long more) { count_.fetch_add(more, std::memory_order_relaxed); }
+        [[nodiscard]] long long now() const { return count_.load(std::memory_order_relaxed); }
+
+    private:
+        std::atomic<long long> count_{0};
+    };
+    mutable Count wholeLineWalks_;
+    mutable Count columnsFolded_;
 };
 
 } // namespace plotcore

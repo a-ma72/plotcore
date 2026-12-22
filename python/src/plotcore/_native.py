@@ -326,6 +326,10 @@ _DECLARATIONS = {
     "plotcore_get_line_colour": (_status, [_figure, c_int32, POINTER(c_int32), POINTER(Rgba)]),
     "plotcore_set_style": (_status, [_figure, c_char_p, c_double]),
     "plotcore_set_text_measure": (_status, [_figure, TEXT_WIDTH, TEXT_HEIGHT, c_void_p]),
+    "plotcore_set_text_measure_digits": (
+        _status,
+        [_figure, TEXT_WIDTH, TEXT_HEIGHT, TEXT_HEIGHT, c_void_p],
+    ),
     "plotcore_set_size": (_status, [_figure, c_double, c_double, c_double]),
     "plotcore_wheel": (_status, [_figure, c_double, c_double, c_double, c_int32]),
     "plotcore_press": (_status, [_figure, c_double, c_double, c_int, c_int32]),
