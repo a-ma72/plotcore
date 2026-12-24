@@ -743,7 +743,8 @@ ColumnRule columnRuleFor(double pixelRatio)
 
 void filledColumns(std::span<const double> tops, std::span<const double> bottoms,
                    std::span<const unsigned char> kinds, std::span<const unsigned char> prior,
-                   double strokeWidth, std::vector<unsigned char>& filled)
+                   double strokeWidth, std::vector<unsigned char>& filled,
+                   std::span<const long long> samples)
 {
     const std::size_t count = std::min(tops.size(), bottoms.size());
     filled.assign(count, 0);
@@ -754,6 +755,7 @@ void filledColumns(std::span<const double> tops, std::span<const double> bottoms
         return c < kinds.size() ? kinds[c] : static_cast<unsigned char>(kColumnWhole);
     };
     const auto thin = [&](std::size_t c) { return kind(c) == kColumnThin; };
+    const auto dense = [&](std::size_t c) { return c < samples.size() && samples[c] > 1; };
     // What a column is judged against: a cut one has an accidental height.
     const auto neighbour = [&](std::size_t c) { return drawn(c) && kind(c) != kColumnCut; };
     for (std::size_t c = 0; c < count; ++c) {
@@ -766,12 +768,25 @@ void filledColumns(std::span<const double> tops, std::span<const double> bottoms
         const bool was = c < prior.size() && prior[c] != 0;
         const double overlap = (was ? kBarLeaveOverlap : kBarEnterOverlap) * strokeWidth;
         const double heights = was ? kBarLeaveHeights : kBarEnterHeights;
+        const auto shared = [&](std::size_t other) {
+            return std::min(bottoms[c], bottoms[other]) - std::max(tops[c], tops[other]);
+        };
         const auto together = [&](std::size_t other) {
-            const double common =
-                std::min(bottoms[c], bottoms[other]) - std::max(tops[c], tops[other]);
             const double mine = bottoms[c] - tops[c];
             const double theirs = bottoms[other] - tops[other];
-            return common >= overlap && std::min(mine, theirs) >= heights * std::max(mine, theirs);
+            if (shared(other) < overlap) {
+                return false;
+            }
+            // Two dense columns with a body are bars whatever their heights:
+            // an oscillation fills one column and leaves the next shorter, and
+            // both belong to the same band. A short neighbour keeps the height
+            // test, so a spike comb stays a stroke. Overlap still tells a band
+            // from a slow line whose columns only touch.
+            const double body = kBarRunPixels * std::max(strokeWidth, 1.0);
+            if (dense(c) && mine >= body && theirs >= body) {
+                return true;
+            }
+            return std::min(mine, theirs) >= heights * std::max(mine, theirs);
         };
         const bool left = c > 0 && neighbour(c - 1);
         const bool right = c + 1 < count && neighbour(c + 1);
