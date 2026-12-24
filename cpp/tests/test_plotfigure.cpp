@@ -2215,7 +2215,7 @@ TEST_CASE("a y zoom folds nothing", "[bars]")
     REQUIRE(closer != whole);
 }
 
-TEST_CASE("a window of more columns than samples is stroked", "[bars]")
+TEST_CASE("a window of more columns than samples bars the occupied columns", "[bars]")
 {
     const std::vector<double> values = walk(100000);
     Barred barred(values);
@@ -2225,11 +2225,14 @@ TEST_CASE("a window of more columns than samples is stroked", "[bars]")
 
     figure.setViewRange(1000.0, 1100.0, y0, y1);
     Scene scene = figure.scene();
-    REQUIRE(scene.lines[0].bars.empty());
-    REQUIRE_FALSE(scene.lines[0].runs.empty());
+    REQUIRE_FALSE(scene.lines[0].bars.empty());
+    REQUIRE(scene.lines[0].runs.empty());
+    REQUIRE(scene.lines[0].bars.size() <
+            2 * static_cast<std::size_t>(std::ceil(scene.area.width)));
 
-    // ...and back to bars the moment every column holds an element again, with
-    // no frame in between that draws from what was kept for the other window.
+    // ...and every column is a bar again the moment every column holds an
+    // element, with no frame in between that draws from what was kept for the
+    // other window.
     figure.setViewRange(1000.0, 5000.0, y0, y1);
     scene = figure.scene();
     REQUIRE_FALSE(scene.lines[0].bars.empty());
@@ -2305,15 +2308,27 @@ TEST_CASE("a time base decides what a column holds", "[bars]")
         REQUIRE(scene.lines[0].bars.empty());
         REQUIRE_FALSE(scene.lines[0].runs.empty());
     }
-    SECTION("a pause longer than a column is stroked, because a stroke crosses it")
+    SECTION("a pause longer than a column stays empty, and the occupied columns stay bars")
     {
         std::vector<double> paused = time;
         for (std::size_t i = count / 2; i < count; ++i) {
             paused[i] += 5000.0;
         }
         const Scene scene = timed(paused);
-        REQUIRE(scene.lines[0].bars.empty());
-        REQUIRE_FALSE(scene.lines[0].runs.empty());
+        const std::vector<Point>& bars = scene.lines[0].bars;
+        REQUIRE_FALSE(bars.empty());
+        REQUIRE(scene.lines[0].runs.empty());
+        const double pauseFrom = paused[count / 2 - 1];
+        const double pauseTo = paused[count / 2];
+        const double x0 = figure.camera().viewMinX();
+        const double x1 = figure.camera().viewMaxX();
+        const double from =
+            scene.area.x + (pauseFrom - x0) / (x1 - x0) * scene.area.width + 2.0;
+        const double to = scene.area.x + (pauseTo - x0) / (x1 - x0) * scene.area.width - 2.0;
+        REQUIRE(to > from);
+        for (std::size_t c = 0; c < bars.size(); c += 2) {
+            REQUIRE_FALSE((bars[c].x() >= from && bars[c].x() < to));
+        }
     }
 }
 
@@ -2540,7 +2555,7 @@ TEST_CASE("on a logarithmic y axis, a bar is what the fold can place", "[bars]")
     }
 }
 
-TEST_CASE("on a logarithmic x axis, bars are drawn only where every column holds a sample",
+TEST_CASE("on a logarithmic x axis, bars are drawn on the columns that hold a sample",
           "[bars]")
 {
     const std::vector<double> values = walk(2000000);
@@ -2551,12 +2566,14 @@ TEST_CASE("on a logarithmic x axis, bars are drawn only where every column holds
     const double y0 = barred.figure.camera().viewMinY();
     const double y1 = barred.figure.camera().viewMaxY();
 
-    SECTION("decades of it leave the sparse end with columns of nothing, so it is stroked")
+    SECTION("decades of it leave the sparse end with empty columns, and bars on the rest")
     {
         barred.figure.setViewRange(1.0, 1000000.0, y0, y1);
         const Scene scene = barred.figure.scene();
-        REQUIRE(scene.lines[0].bars.empty());
-        REQUIRE_FALSE(scene.lines[0].runs.empty());
+        REQUIRE_FALSE(scene.lines[0].bars.empty());
+        REQUIRE(scene.lines[0].runs.empty());
+        REQUIRE(scene.lines[0].bars.size() <
+                2 * static_cast<std::size_t>(std::ceil(scene.area.width)));
     }
     SECTION("an octave high on the axis is dense all the way across")
     {
@@ -3457,6 +3474,19 @@ TEST_CASE("a logarithmic x axis is a stroke where it is sparse and bars where it
     REQUIRE(line.bars.back().x() >= scene.area.x + scene.area.width - 2.0);
     // ...and the stroke comes up to them.
     REQUIRE(insideABar(line, line.runs.back().back()));
+}
+
+TEST_CASE("a dense oscillation stays bars where neighbouring columns differ in height",
+          "[adaptive]")
+{
+    std::vector<double> values(400000);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = std::sin(static_cast<double>(i) * 0.7);
+    }
+    Adaptive adaptive(values);
+    const Scene scene = adaptive.figure.scene();
+    REQUIRE_FALSE(scene.lines[0].bars.empty());
+    REQUIRE(scene.lines[0].runs.empty());
 }
 
 TEST_CASE("a hole in a band is a hole, with no stroke across it", "[adaptive]")

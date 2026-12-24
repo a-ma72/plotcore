@@ -1574,6 +1574,52 @@ TEST_CASE("a log fold's grid serves the axis it was made on and no other", "[lev
     CHECK_FALSE(grid.serves(0.0, 1.0, 0, 1024, 1.0, 1e6));
 }
 
+TEST_CASE("a dense column is filled even when a neighbour is much shorter", "[levels][adaptive]")
+{
+    const std::size_t count = 8;
+    std::vector<double> tops(count, 100.0);
+    std::vector<double> bottoms(count, 400.0);
+    tops[3] = 350.0; // short, and wholly inside its tall neighbours
+    bottoms[3] = 400.0;
+    std::vector<unsigned char> filled;
+
+    SECTION("without sample counts the height rule still refuses the pair")
+    {
+        plotcore::filledColumns(tops, bottoms, {}, {}, 1.0, filled);
+        CHECK(filled[2] == 0);
+        CHECK(filled[3] == 0);
+        CHECK(filled[4] == 0);
+    }
+    SECTION("with more than one sample the dense columns stay filled")
+    {
+        const std::vector<long long> samples(count, 4);
+        plotcore::filledColumns(tops, bottoms, {}, {}, 1.0, filled, samples);
+        CHECK(filled[2] == 1);
+        CHECK(filled[3] == 1);
+        CHECK(filled[4] == 1);
+    }
+    SECTION("a dense column shorter than a band keeps the height rule")
+    {
+        std::vector<double> shortTops(count, 100.0);
+        std::vector<double> shortBottoms(count, 400.0);
+        shortTops[3] = 392.0;
+        shortBottoms[3] = 400.0;
+        const std::vector<long long> samples(count, 4);
+        plotcore::filledColumns(shortTops, shortBottoms, {}, {}, 1.0, filled, samples);
+        CHECK(filled[2] == 0);
+        CHECK(filled[3] == 0);
+        CHECK(filled[4] == 0);
+    }
+    SECTION("with at most one sample the height rule still refuses the pair")
+    {
+        const std::vector<long long> samples(count, 1);
+        plotcore::filledColumns(tops, bottoms, {}, {}, 1.0, filled, samples);
+        CHECK(filled[2] == 0);
+        CHECK(filled[3] == 0);
+        CHECK(filled[4] == 0);
+    }
+}
+
 TEST_CASE("a pyramid is coarsened to a smaller budget and refuses a larger one",
           "[levels][pyramid][budget]")
 {

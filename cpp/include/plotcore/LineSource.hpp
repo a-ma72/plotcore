@@ -76,6 +76,10 @@ struct DrawnColumns
     /// What is unusual about each of them, as a ColumnKind, or null when nothing
     /// is.
     const unsigned char* kinds = nullptr;
+    /// How many elements each column holds, or null when the source does not
+    /// say. Adaptive fills a column of more than one without asking the
+    /// neighbours' heights.
+    const long long* counts = nullptr;
     int count = 0;
 };
 
@@ -217,9 +221,11 @@ public:
     [[nodiscard]] virtual PlotAxis drawAxis(int line) const = 0;
     /// The line on the columns of `grid`, for a line drawn as bars -- or nothing,
     /// and the figure then strokes it as usual, when a column inside the line
-    /// holds no element or would have to be cut finer than what is held. With
-    /// `grid.partial` such a column is NaN like any other with nothing to draw,
-    /// and only a line that has no columns at all is refused.
+    /// would have to be cut finer than what is held. An inner column that holds
+    /// no element is NaN and stays empty; the occupied columns keep their bars.
+    /// With `grid.partial` a column finer than what is held is NaN like any
+    /// other with nothing to draw, and only a line that has no columns at all
+    /// is refused.
     ///
     /// A question and not news: it may be asked for a picture's grid as well as
     /// the pane's, and must read nothing to answer. A source with no way of

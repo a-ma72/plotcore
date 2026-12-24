@@ -662,9 +662,9 @@ struct ColumnGrid
     long long first = 0;
     /// Device columns the pane has.
     int count = 0;
-    /// Whether a column that cannot be drawn is left as NaN, for a host that
-    /// will stroke it, rather than refusing the whole line. See
-    /// LineSource::drawColumns.
+    /// Whether a column finer than what is held is left as NaN, for a host
+    /// that will stroke it, rather than refusing the whole line. An inner
+    /// column with no element is empty either way. See LineSource::drawColumns.
     bool partial = false;
 
     /// The x where column `k` starts, and the one before it ends.
@@ -707,12 +707,16 @@ struct ColumnGrid
 // are hard stripes of uneven length; and where it runs fast, a stroke's zigzag
 // leaves slits in a band the data fills. So each column is asked which it is.
 //
-// **A column is a bar if it has a body in common with each neighbour, and neither
-// towers over the other.** Measured against every sample stroked, over the chirp,
-// a noisy line, a clean one and a comb of spikes, that came out closer than either
-// form alone: a mean difference of 3.69% against 4.78% for the stroke and 5.11% for
-// bars. Asking instead how much of the taller neighbour is shared gives a noisy
-// line a stroke wherever it runs steeply. Each half has a case it is for:
+// **A column is a bar if it has a body in common with each neighbour.** Two
+// dense neighbours with a body are bars whatever their heights: a dense
+// oscillation fills one column and leaves the next shorter, and both belong to
+// the same band. A short neighbour, or a column of at most one sample, still
+// asks that neither towers over the other. Measured against every sample stroked, over
+// the chirp, a noisy line, a clean one and a comb of spikes, the older pair of
+// tests came out closer than either form alone: a mean difference of 3.69%
+// against 4.78% for the stroke and 5.11% for bars. Asking instead how much of
+// the taller neighbour is shared gives a noisy line a stroke wherever it runs
+// steeply. Each half has a case it is for:
 //
 // - A random walk with a spike every 997 elements, at 1.6 columns a spike, has
 //   columns as tall as can be beside columns a few pixels high. Drawn as bars
@@ -767,7 +771,8 @@ inline constexpr double kBarEnterOverlap = 3.0;
 inline constexpr double kBarLeaveOverlap = 2.0;
 
 /// How tall the shorter of two neighbours must be, as a share of the taller, for
-/// the same two. See filledColumns.
+/// the same two. Two dense neighbours with a body at least `kBarRunPixels` tall
+/// are bars without this test. See filledColumns.
 inline constexpr double kBarEnterHeights = 0.5;
 inline constexpr double kBarLeaveHeights = 0.35;
 
@@ -824,15 +829,26 @@ enum ColumnKind : unsigned char
 /// `prior` is the answer each column last had, or empty: a column that had been
 /// filled is held to the lower bars. Feeding `filled` back as `prior` over the
 /// same columns gives the same answer: it cannot creep.
+///
+/// `samples` is how many elements each column holds, or empty. Two drawn
+/// neighbours of more than one sample and a body at least `kBarRunPixels` tall
+/// are filled whatever their heights: a dense oscillation whose columns jump
+/// in height is a band. Overlap with those neighbours is still asked, so a
+/// slow line whose columns only touch stays a stroke. A shorter column, or one
+/// of at most one sample, keeps the height test, so a spike comb stays a
+/// stroke.
 void filledColumns(std::span<const double> tops, std::span<const double> bottoms,
                    std::span<const unsigned char> kinds, std::span<const unsigned char> prior,
-                   double strokeWidth, std::vector<unsigned char>& filled);
+                   double strokeWidth, std::vector<unsigned char>& filled,
+                   std::span<const long long> samples = {});
 
 /// `filled` as stretches, into `dense`: gaps of up to `rule.gap` columns between
 /// two stretches at least as long as the gap filled, then stretches of under
 /// `rule.run` columns dropped, then any gap of up to `rule.gap` left between two
-/// that remain filled. A gap with a thin column in it is not filled, because
-/// that column has no bar to fill it with and the stroke would be left out of it.
+/// that remain filled. A long dense band stays. The shortest length still drops
+/// a short Adaptive island that only the height rule filled. A gap with a thin
+/// column in it is not filled, because that column has no bar to fill it with
+/// and the stroke would be left out of it.
 void denseStretches(std::span<const unsigned char> filled, std::span<const unsigned char> kinds,
                     const ColumnRule& rule, std::vector<unsigned char>& dense);
 

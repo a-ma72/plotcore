@@ -152,6 +152,7 @@ struct Plot::Line
     mutable std::vector<double> barLows;
     mutable std::vector<double> barHighs;
     mutable std::vector<unsigned char> barKinds;
+    mutable std::vector<long long> barCounts;
 
     // A scatter's points: the tree, which is the copy, and is ordered again
     // for other scales when it is asked for them; the points still arriving;
@@ -2188,6 +2189,7 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
             move(held.barLows);
             move(held.barHighs);
             move(held.barKinds);
+            move(held.barCounts);
             from = along > 0 ? static_cast<int>(kept) : 0;
             to = along > 0 ? grid.count : static_cast<int>(-along);
         }
@@ -2196,13 +2198,15 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
     held.barLows.resize(static_cast<std::size_t>(grid.count));
     held.barHighs.resize(static_cast<std::size_t>(grid.count));
     held.barKinds.resize(static_cast<std::size_t>(grid.count));
+    held.barCounts.resize(static_cast<std::size_t>(grid.count));
 
-    // Asked of every column before any is folded, because one that cannot be
-    // drawn means a stroke and not a bar. A column with no element inside the
-    // line has nothing to draw and a stroke crossing it: that is every column
-    // under a sample a pixel, the sparse end of a logarithmic axis, and a
-    // pause in a time base. One narrower than a base bucket would come out as
-    // that bucket, wider than itself, and its neighbours would too.
+    // Asked of every column before any is folded. An inner column with no
+    // element has nothing to draw and stays empty: a pause in a time base, the
+    // sparse end of a logarithmic axis, a window of more columns than samples.
+    // The occupied columns keep their bars. One that holds elements but fewer
+    // than a base bucket would come out as that bucket, wider than itself, and
+    // its neighbours would too: that column is undrawable, and without
+    // `partial` the line is stroked.
     const long long base = drawnOf(held).baseBucket();
     const auto fresh = static_cast<std::size_t>(to - from);
     std::vector<long long> edges(fresh + 1);
@@ -2212,12 +2216,12 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
     if (approximate) {
         return {};
     }
-    const auto undrawable = [&](long long first, long long last) {
-        return first > 0 && last < count && last - first < base;
+    const auto finer = [&](long long first, long long last) {
+        return first > 0 && last < count && last > first && last - first < base;
     };
     if (!grid.partial) {
         for (std::size_t i = 0; i < fresh; ++i) {
-            if (undrawable(std::min(edges[i], edges[i + 1]), std::max(edges[i], edges[i + 1]))) {
+            if (finer(std::min(edges[i], edges[i + 1]), std::max(edges[i], edges[i + 1]))) {
                 return {};
             }
         }
@@ -2231,9 +2235,10 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
             double low = std::numeric_limits<double>::quiet_NaN();
             double high = low;
             held.barKinds[column] =
-                undrawable(first, last)
+                finer(first, last)
                     ? kColumnThin
                     : (first < last && (first == 0 || last == count) ? kColumnCut : kColumnWhole);
+            held.barCounts[column] = last - first;
             if (first < last && held.barKinds[column] != kColumnThin) {
                 const Extremes found = extremesOver(drawnOf(held), first, last);
                 if (found.found()) {
@@ -2268,6 +2273,7 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
     drawn.lows = held.barLows.data();
     drawn.highs = held.barHighs.data();
     drawn.kinds = held.barKinds.data();
+    drawn.counts = held.barCounts.data();
     drawn.count = grid.count;
     return drawn;
 }

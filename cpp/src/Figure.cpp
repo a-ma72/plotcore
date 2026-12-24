@@ -1540,8 +1540,10 @@ bool Figure::barsOf(int index, const PlotLine& line, const PlotView& view, LineB
         }
         const std::span<const unsigned char> kinds(folded.kinds,
                                                    folded.kinds != nullptr ? columns : 0);
+        const std::span<const long long> samples(folded.counts,
+                                                 folded.counts != nullptr ? columns : 0);
         std::vector<unsigned char> filled;
-        filledColumns(tops, bottoms, kinds, prior, width, filled);
+        filledColumns(tops, bottoms, kinds, prior, width, filled, samples);
         denseStretches(filled, kinds, rule, out.dense);
         if (out.remember) {
             out.memory = ColumnMemory{*grid, std::move(filled)};

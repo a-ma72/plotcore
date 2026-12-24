@@ -310,14 +310,17 @@ makes two neighbours always touch with nothing joining them. Columns are a
 `ColumnGrid` fixed in x (`Levels.hpp` argues it), so a bar moves a whole device
 pixel at a time, a pan folds only what it uncovers (`Plot::drawColumns`) and a
 y zoom folds nothing. A line falls back to its stroke wherever a bar would be
-untrue or unaffordable: a column inside the line with no element, a column
-finer than the base, a time base that doubles back, a line's share of
-`kMaxVertices` under a column a pixel, a host that did not ask for `FORM_BARS`,
-and a source that does not answer `LineSource::drawColumns`, which is every
-source but `Plot` today, the viewer's included. **Adaptive** asks each column
-which it is, because the ten-million chirp shows both forms failing on one
-line: a column is a bar if it has a body in common with each neighbour and
-neither towers over the other (`filledColumns`). Three things keep that from
+untrue or unaffordable: a column finer than the base, a time base that doubles
+back, a line's share of `kMaxVertices` under a column a pixel, a host that did
+not ask for `FORM_BARS`, and a source that does not answer
+`LineSource::drawColumns`, which is every source but `Plot` today, the
+viewer's included. An inner column with no element stays empty; the occupied
+columns keep their bars. **Adaptive** asks each column which it is, because
+the ten-million chirp shows both forms failing on one line: a column is a bar
+if it has a body in common with each neighbour (`filledColumns`). Two dense
+neighbours with a body stay bars whatever their heights; a short neighbour, or
+a column of at most one sample, still asks that neither towers over the other.
+Three things keep that from
 flickering, and `Levels.hpp` argues each: stretches have a minimum length and
 gaps a minimum width (`denseStretches`, whatever the data does); a column's
 answer depends only on columns near it, and those are folded past the pane's
