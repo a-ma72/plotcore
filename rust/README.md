@@ -38,7 +38,7 @@ let scene = figure.scene().unwrap(); // the lines and what to paint around them
 | Crate | What it is |
 |---|---|
 | `plotcore` | The figure: lines in, settings by name, gestures forwarded, a scene out. |
-| `plotcore-egui` | A figure in egui 0.37: its scene painted, egui's input handed over as gestures. |
+| `plotcore-egui` | A figure in egui 0.38: its scene painted, egui's input handed over as gestures. |
 | `plotcore-sys` | The C interface the other two are built on. |
 
 The crates are not on crates.io. Use them from the

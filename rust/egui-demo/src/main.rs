@@ -1286,8 +1286,8 @@ fn save_png(path: &str, image: &egui::ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(file),
-        image.size[0] as u32,
-        image.size[1] as u32,
+        image.resolution()[0] as u32,
+        image.resolution()[1] as u32,
     );
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
