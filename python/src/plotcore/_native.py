@@ -13,6 +13,7 @@ checked before anything is called.
 from __future__ import annotations
 
 import ctypes
+import operator
 import os
 import sys
 from ctypes import (
@@ -166,6 +167,28 @@ READER = CFUNCTYPE(c_int, c_void_p, c_int64, c_int64, POINTER(c_double))
 FREE_CONTEXT = CFUNCTYPE(None, c_void_p)
 TEXT_WIDTH = CFUNCTYPE(c_double, c_void_p, c_char_p, c_int32)
 TEXT_HEIGHT = CFUNCTYPE(c_double, c_void_p, c_int32)
+
+class _Whole:
+    """An argument that is a whole number, checked to be one of its size: ctypes
+    cuts a larger one off, and line 2**32 is then line 0."""
+
+    @classmethod
+    def from_param(cls, value):
+        whole = operator.index(value)
+        if not cls.least <= whole <= cls.most:
+            raise OverflowError(f"{whole} is no number of {cls.passed.__name__}")
+        return cls.passed(whole)
+
+
+class _Whole32(_Whole):
+    passed, least, most = c_int32, -(2**31), 2**31 - 1
+
+
+class _Whole64(_Whole):
+    passed, least, most = c_int64, -(2**63), 2**63 - 1
+
+
+_CHECKED = {c_int32: _Whole32, c_int64: _Whole64}
 
 _status = c_int
 _figure = c_void_p
@@ -442,7 +465,7 @@ def _load() -> ctypes.CDLL:
     for name, (result, arguments) in _DECLARATIONS.items():
         function = getattr(lib, name)
         function.restype = result
-        function.argtypes = arguments
+        function.argtypes = [_CHECKED.get(argument, argument) for argument in arguments]
     found = lib.plotcore_abi_version()
     if found != ABI_VERSION:
         raise ImportError(

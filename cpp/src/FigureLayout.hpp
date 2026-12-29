@@ -21,6 +21,11 @@ namespace plotcore {
 /// one, its stops turned round when it is reversed.
 [[nodiscard]] std::vector<Rgba> colourStops(const FigureSettings& settings);
 
+/// The device pixels to a logical one that an image over `area` is made at:
+/// `ratio`, or as many as keep it to an image that memory has room for, in a
+/// figure larger than any screen.
+[[nodiscard]] double imageRatio(const PaneRect& area, double ratio);
+
 // --- a map's tiles -------------------------------------------------------------
 
 /// Where a map's tiles meet along one axis.

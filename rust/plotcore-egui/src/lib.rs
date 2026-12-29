@@ -47,7 +47,7 @@ pub struct Pictures {
 impl Pictures {
     /// Image `slot` of a scene, uploaded.
     fn texture(&mut self, ctx: &egui::Context, slot: usize, image: &Image) -> TextureId {
-        let pixels = ColorImage::from_rgba_premultiplied([image.width, image.height], &image.rgba);
+        let pixels = pixels_of(image, ctx.input(|i| i.max_texture_side));
         // On the pane's own device pixels, so each texel is one: nothing to blend.
         let options = TextureOptions::NEAREST;
         if let Some(handle) = self.textures.get_mut(slot) {
@@ -59,6 +59,24 @@ impl Pictures {
         self.textures.push(handle);
         id
     }
+}
+
+/// An image's pixels in as many texels as a texture may have a side: all of
+/// them but where a pane is wider than that, which egui panics at. There every
+/// so many are left out, and the image is painted as large as it is, coarser.
+fn pixels_of(image: &Image, most: usize) -> ColorImage {
+    let (width, height) = (image.width.min(most), image.height.min(most));
+    if (width, height) == (image.width, image.height) {
+        return ColorImage::from_rgba_premultiplied([width, height], &image.rgba);
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        let row = &image.rgba[y * image.height / height * image.width * 4..];
+        for x in 0..width {
+            rgba.extend_from_slice(&row[x * image.width / width * 4..][..4]);
+        }
+    }
+    ColorImage::from_rgba_premultiplied([width, height], &rgba)
 }
 
 /// How a line's stroke is painted.
@@ -76,7 +94,8 @@ pub struct PlotView {
     pub figure: Figure,
     pub strokes: Strokes,
     last: Option<Scene>,
-    held: Option<Button>,
+    /// The button held down on the plot, and where it went down.
+    held: Option<(Button, [f64; 2])>,
     inside: bool,
     families: [FontFamily; ROLES],
     measured: Option<[FontId; ROLES]>,
@@ -139,6 +158,18 @@ fn button(b: PointerButton) -> Option<Button> {
         _ => None,
     }
 }
+
+fn egui_button(b: Button) -> PointerButton {
+    match b {
+        Button::Left => PointerButton::Primary,
+        Button::Middle => PointerButton::Middle,
+        Button::Right => PointerButton::Secondary,
+    }
+}
+
+/// The sizes a letter is written in, in points.
+const LEAST_FONT: f64 = 1.0;
+const LARGEST_FONT: f64 = 200.0;
 
 /// How many faces a scene is set in.
 const ROLES: usize = TextRole::ALL.len();
@@ -223,9 +254,11 @@ impl PlotView {
 
     /// The face a role is set in: its family, egui's proportional font until
     /// [`set_family`](Self::set_family) says another, at the figure's size for
-    /// it.
+    /// it -- held to what egui can write in: a letter larger than the texture
+    /// its letters are kept in is a panic, and one of no size as well.
     pub fn font(&self, role: TextRole) -> FontId {
-        let size = self.figure.style(role.style_name()).unwrap_or(10.0) as f32;
+        let size = self.figure.style(role.style_name()).unwrap_or(10.0);
+        let size = size.clamp(LEAST_FONT, LARGEST_FONT) as f32;
         FontId::new(size, self.families[role_slot(role)].clone())
     }
 
@@ -296,6 +329,23 @@ impl PlotView {
         let on = |p: Pos2| {
             enabled && rect.contains(p) && ctx.layer_id_at(p).is_none_or(|top| top == layer)
         };
+        // A button that came up while the plot was not shown -- on another page,
+        // in a window that was closed -- is let go of first, or the plot would
+        // go on dragging after a pointer that holds nothing. Nobody said where
+        // it came up, so it is a drag that went back to where it began.
+        if let Some((which, [x, y])) = self.held {
+            let held = egui_button(which);
+            let said = events.iter().any(|event| {
+                matches!(event, Event::PointerButton { button, pressed: false, .. } if *button == held)
+            });
+            if !said && !ui.input(|i| i.pointer.button_down(held)) {
+                let _ = self.figure.move_to(x + 100.0, y + 100.0, Modifiers::NONE);
+                let _ = self.figure.move_to(x, y, Modifiers::NONE);
+                let _ = self.figure.release(x, y, which, Modifiers::NONE);
+                self.held = None;
+                self.changed = true;
+            }
+        }
         for event in events {
             match event {
                 Event::PointerMoved(pos) => {
@@ -319,8 +369,8 @@ impl PlotView {
                     let (x, y) = local(pos);
                     if pressed && on(pos) && self.held.is_none() {
                         let _ = self.figure.press(x, y, which, modifiers(keys));
-                        self.held = Some(which);
-                    } else if !pressed && self.held == Some(which) {
+                        self.held = Some((which, [x, y]));
+                    } else if !pressed && self.held.is_some_and(|(held, _)| held == which) {
                         let _ = self.figure.release(x, y, which, modifiers(keys));
                         self.held = None;
                         self.changed = true;
@@ -552,6 +602,9 @@ fn marker_shapes(
     }
 }
 
+/// How far past what is painted a dashed box still has its outline, in points.
+const FAR_DASHES: f32 = 1000.0;
+
 fn paint_mark(
     painter: &Painter,
     pane: &Painter,
@@ -589,7 +642,11 @@ fn paint_mark(
             // Filled to its bounds, and edged inside them.
             if mark.width > 0.0 {
                 if mark.dashed {
-                    let inner = r.shrink(mark.width as f32 / 2.0);
+                    // As many dashes as can be seen: egui walks the outline dash
+                    // by dash, out of sight as well, and for a dash of no
+                    // length without end.
+                    let near = r.intersect(painter.clip_rect().expand(FAR_DASHES));
+                    let inner = near.shrink(mark.width as f32 / 2.0);
                     let path = [
                         inner.left_top(),
                         inner.right_top(),
@@ -597,7 +654,7 @@ fn paint_mark(
                         inner.left_bottom(),
                         inner.left_top(),
                     ];
-                    let dash = 4.0 * mark.width as f32;
+                    let dash = (4.0 * mark.width as f32).max(1.0);
                     painter.extend(Shape::dashed_line(&path, edge, dash, dash));
                 } else {
                     painter.rect_stroke(r, corners, edge, StrokeKind::Inside);
@@ -1531,5 +1588,110 @@ mod tests {
         view.figure.set_bool("markers", false).unwrap();
         frame(&ctx, &mut view, vec![]);
         assert_eq!(view.figure.lines_drawn(), drawn + 1);
+    }
+
+    /// A frame, and egui's own triangles of it, which is where a shape no
+    /// tessellator can take shows itself.
+    fn painted(ctx: &egui::Context, view: &mut PlotView, asked: RawInput) -> usize {
+        let output = ctx.run_ui(asked, |ui| {
+            view.show(ui);
+        });
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        ctx.tessellate(shapes, 1.0).len()
+    }
+
+    #[test]
+    fn a_picture_wider_than_a_texture_may_be_is_painted_all_the_same() {
+        let ctx = egui::Context::default();
+        let mut figure = Figure::new();
+        let nodes: Vec<f64> = (0..8).map(f64::from).collect();
+        let values: Vec<f64> = (0..64).map(f64::from).collect();
+        figure.add_grid(&nodes, &nodes, &values, "map").unwrap();
+        let mut view = PlotView::new(figure);
+        let asked = RawInput {
+            max_texture_side: Some(1024),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(3000.0, 500.0))),
+            ..RawInput::default()
+        };
+        painted(&ctx, &mut view, asked);
+        let image = view.last_scene().unwrap().lines[0].image.as_ref().unwrap();
+        assert!(image.width > 1024, "wider than the texture: {}", image.width);
+        for texture in &view.pictures.textures {
+            let [width, height] = texture.resolution();
+            assert!(width <= 1024 && height <= 1024, "{width} by {height}");
+        }
+    }
+
+    #[test]
+    fn text_of_any_size_is_painted() {
+        for size in [0.0, 1e-9, 0.4, 300.0, 5_000.0, 1e9] {
+            let ctx = egui::Context::default();
+            let mut view = view_of(&[vec![0.0, 1.0, 0.5]]);
+            view.figure.set_text("title", "A title").unwrap();
+            for role in TextRole::ALL {
+                view.figure.set_style(role.style_name(), size).unwrap();
+            }
+            painted(&ctx, &mut view, input(vec![]));
+        }
+    }
+
+    #[test]
+    fn a_dashed_box_of_a_hair_s_width_ends() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[vec![0.0, 1.0, 0.5]]);
+        painted(&ctx, &mut view, input(vec![]));
+        for width in [1e-300, 1e-9] {
+            let edge = Mark {
+                kind: MarkKind::Box,
+                dashed: true,
+                x1: 700.0,
+                y1: 400.0,
+                stroke: Rgba::new(1.0, 0.0, 0.0, 1.0),
+                width,
+                ..Mark::default()
+            };
+            let scene = Scene { over: vec![edge], ..Scene::default() };
+            let output = ctx.run_ui(input(vec![]), |ui| {
+                let fonts = view.fonts();
+                paint_frame(ui.painter(), Vec2::ZERO, &scene, &fonts, &[]);
+            });
+            assert!(output.shapes.len() < 10_000, "{}", output.shapes.len());
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn a_button_let_go_while_the_plot_was_not_shown_is_let_go() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[vec![0.0, 1.0, 0.5]]);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (Pos2::new(300.0, 200.0), Pos2::new(500.0, 300.0));
+        frame(&ctx, &mut view, vec![]);
+        frame(&ctx, &mut view, vec![Event::PointerMoved(from), button(from, true)]);
+        // On another page while the button comes up.
+        ctx.run_ui(input(vec![button(from, false)]), |_| {}).drop_without_applying_deltas();
+        let whole = view.figure.view();
+        frame(&ctx, &mut view, vec![Event::PointerMoved(to)]);
+        assert_eq!(view.figure.view(), whole, "nothing dragged without a button");
+        // And the next press is one.
+        frame(&ctx, &mut view, vec![button(from, true)]);
+        frame(&ctx, &mut view, vec![Event::PointerMoved(to)]);
+        assert_ne!(view.figure.view(), whole);
+    }
+
+    #[test]
+    fn a_plot_with_no_room_is_shown() {
+        let ctx = egui::Context::default();
+        let mut view = view_of(&[vec![0.0, 1.0, 0.5]]);
+        for (width, height) in [(0.0, 0.0), (1.0, 500.0), (800.0, 1.0), (3.0, 3.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+            painted(&ctx, &mut view, RawInput { screen_rect: Some(screen), ..RawInput::default() });
+        }
     }
 }

@@ -355,7 +355,7 @@ def _rect(rect: _native.Rect) -> Rect:
 
 
 def _text(raw: Optional[bytes]) -> str:
-    return raw.decode("utf-8") if raw else ""
+    return raw.decode("utf-8", "replace") if raw else ""
 
 
 def _points(pointer, count: int) -> np.ndarray:

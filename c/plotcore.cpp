@@ -30,6 +30,10 @@ using namespace plotcore;
 
 struct plotcore_figure
 {
+    /// How many of the host's functions the figure is in the middle of calling:
+    /// its readers and its measure. First, so that it is there while the figure
+    /// goes and lets go of them.
+    int calling = 0;
     Figure figure;
 };
 
@@ -72,15 +76,27 @@ namespace {
 
 thread_local std::string lastError;
 
-plotcore_status fail(plotcore_status status, std::string why)
+/// `status`, and what it is about: `why`, and `what` after it. The text is an
+/// allocation, which a failure for want of memory may not have either, and what
+/// is thrown from here is caught by nobody: then the status goes without one.
+plotcore_status fail(plotcore_status status, std::string_view why,
+                     std::string_view what = {}) noexcept
 {
-    lastError = std::move(why);
+    try {
+        lastError.assign(why);
+        lastError.append(what);
+    }
+    catch (...) {
+        lastError.clear();
+    }
     return status;
 }
 
 /// Run `body`, which returns a status, with every exception turned into one.
+/// What an entry point does before it is what cannot throw: tests of its
+/// arguments, and the plot's own questions about a line.
 template<typename Body>
-plotcore_status guarded(Body&& body)
+plotcore_status guarded(Body&& body) noexcept
 {
     lastError.clear();
     try {
@@ -97,15 +113,88 @@ plotcore_status guarded(Body&& body)
     }
 }
 
+/// The same for an entry point that answers with something else: `otherwise`,
+/// where `body` threw.
+template<typename Answer, typename Body>
+Answer answered(Answer otherwise, Body&& body) noexcept
+{
+    try {
+        return body();
+    }
+    catch (...) {
+        return otherwise;
+    }
+}
+
 plotcore_rgba rgbaOf(const Rgba& colour)
 {
     return plotcore_rgba{colour.red, colour.green, colour.blue, colour.alpha};
 }
 
+/// A colour as a host states it, each channel held to what a channel is and
+/// what is no number dark, or clear: two colours mixed with a strength outside
+/// 0 to 1 are none.
 Rgba colourOf(const plotcore_rgba& colour)
 {
-    return Rgba::of(colour.red, colour.green, colour.blue, colour.alpha);
+    const auto channel = [](double value) {
+        return std::isnan(value) ? 0.0 : std::clamp(value, 0.0, 1.0);
+    };
+    return Rgba::of(channel(colour.red), channel(colour.green), channel(colour.blue),
+                    channel(colour.alpha));
 }
+
+/// Held while the figure calls a function of the host's.
+class Calling
+{
+public:
+    explicit Calling(plotcore_figure& figure) : figure_(figure) { ++figure_.calling; }
+    ~Calling() { --figure_.calling; }
+    Calling(const Calling&) = delete;
+    Calling& operator=(const Calling&) = delete;
+
+private:
+    plotcore_figure& figure_;
+};
+
+/// Whether a call would change a figure that is waiting for the host. A reader
+/// that cleared the figure asking it, or let it go, took from under it the line
+/// it was read for. What only looks takes a const figure, and may.
+bool busy(const plotcore_figure*)
+{
+    return false;
+}
+
+bool busy(plotcore_figure* figure)
+{
+    return figure->calling > 0;
+}
+
+constexpr const char* kBusy = "the figure is calling the host, which may ask it and not change it";
+
+/// A reader's context, let go of once with the last copy of the function that
+/// holds it.
+std::shared_ptr<void> heldFor(plotcore_figure* figure, void* context, plotcore_free_context release)
+{
+    return {context, [figure, release](void* held) {
+                if (release != nullptr) {
+                    const Calling calling(*figure);
+                    release(held);
+                }
+            }};
+}
+
+/// A number as the whole one it stands for, up to `most`. A cast has no answer
+/// for one past what it is cast to.
+template<typename Whole>
+Whole wholeOf(double value, double most)
+{
+    return static_cast<Whole>(std::clamp(value, 0.0, most));
+}
+
+/// The largest index a setting may name, and the largest element: every whole
+/// number a double counts.
+constexpr double kMostIndex = 2147483647.0;
+constexpr double kMostElement = 9007199254740992.0;
 
 static_assert(static_cast<int>(MarkerShape::Plus) == PLOTCORE_MARKER_PLUS &&
               static_cast<int>(Mark::Kind::Marker) == PLOTCORE_MARK_MARKER);
@@ -207,13 +296,12 @@ bool isRamp(std::string_view name)
 
 plotcore_status noLine(int32_t line)
 {
-    return fail(PLOTCORE_ERROR_RANGE, "no line " + std::to_string(line));
+    return fail(PLOTCORE_ERROR_RANGE, "no line ", std::to_string(line));
 }
 
 plotcore_status noSetting(const char* name)
 {
-    return fail(PLOTCORE_ERROR_ARGUMENT,
-                std::string("no such setting: ") + (name != nullptr ? name : "(null)"));
+    return fail(PLOTCORE_ERROR_ARGUMENT, "no such setting: ", name != nullptr ? name : "(null)");
 }
 
 plotcore_status copyText(const std::string& text, char* buffer, int64_t capacity, int64_t* length)
@@ -463,64 +551,75 @@ const char* plotcore_last_error(void)
 
 int32_t plotcore_palette_count(void)
 {
-    return static_cast<int32_t>(paletteNames().size());
+    return answered<int32_t>(
+        0, [&]() -> int32_t { return static_cast<int32_t>(paletteNames().size()); });
 }
 
 const char* plotcore_palette_name(int32_t index)
 {
-    const auto& names = paletteNames();
-    return index >= 0 && static_cast<std::size_t>(index) < names.size()
-               ? names[static_cast<std::size_t>(index)].c_str()
-               : nullptr;
+    return answered<const char*>(nullptr, [&]() -> const char* {
+        const auto& names = paletteNames();
+        return index >= 0 && static_cast<std::size_t>(index) < names.size()
+                   ? names[static_cast<std::size_t>(index)].c_str()
+                   : nullptr;
+    });
 }
 
 int32_t plotcore_ramp_count(void)
 {
-    return static_cast<int32_t>(rampNames().size());
+    return answered<int32_t>(0,
+                             [&]() -> int32_t { return static_cast<int32_t>(rampNames().size()); });
 }
 
 const char* plotcore_ramp_name(int32_t index)
 {
-    const auto& names = rampNames();
-    return index >= 0 && static_cast<std::size_t>(index) < names.size()
-               ? names[static_cast<std::size_t>(index)].c_str()
-               : nullptr;
+    return answered<const char*>(nullptr, [&]() -> const char* {
+        const auto& names = rampNames();
+        return index >= 0 && static_cast<std::size_t>(index) < names.size()
+                   ? names[static_cast<std::size_t>(index)].c_str()
+                   : nullptr;
+    });
 }
 
 int32_t plotcore_palette(const char* name, int32_t on_dark, plotcore_rgba* out, int32_t capacity)
 {
-    if (name == nullptr) {
-        return -1;
-    }
-    std::optional<std::vector<Rgba>> stops = palette(name, on_dark != 0);
-    if (!stops.has_value()) {
-        stops = ramp(name);
-    }
-    if (!stops.has_value()) {
-        return -1;
-    }
-    for (int32_t i = 0;
-         out != nullptr && i < capacity && static_cast<std::size_t>(i) < stops->size(); ++i) {
-        out[i] = rgbaOf((*stops)[static_cast<std::size_t>(i)]);
-    }
-    return static_cast<int32_t>(stops->size());
+    return answered<int32_t>(-1, [&]() -> int32_t {
+        if (name == nullptr) {
+            return -1;
+        }
+        std::optional<std::vector<Rgba>> stops = palette(name, on_dark != 0);
+        if (!stops.has_value()) {
+            stops = ramp(name);
+        }
+        if (!stops.has_value()) {
+            return -1;
+        }
+        for (int32_t i = 0;
+             out != nullptr && i < capacity && static_cast<std::size_t>(i) < stops->size(); ++i) {
+            out[i] = rgbaOf((*stops)[static_cast<std::size_t>(i)]);
+        }
+        return static_cast<int32_t>(stops->size());
+    });
 }
 
 plotcore_status plotcore_ramp_colour(const char* name, double position, int32_t reversed,
                                      plotcore_rgba* out)
 {
-    if (name == nullptr || std::isnan(position)) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "a map's colour is asked by its name and a position");
-    }
-    const std::optional<Rgba> colour = rampColour(name, position, reversed != 0);
-    if (!colour.has_value()) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no map named ") + name);
-    }
-    if (out != nullptr) {
-        *out = rgbaOf(*colour);
-    }
-    lastError.clear();
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        if (name == nullptr || std::isnan(position)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT,
+                        "a map's colour is asked by its name and a position");
+        }
+        const std::optional<Rgba> colour = rampColour(name, position, reversed != 0);
+        if (!colour.has_value()) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "no map named ", name);
+        }
+        if (out != nullptr) {
+            *out = rgbaOf(*colour);
+        }
+        lastError.clear();
+        return PLOTCORE_OK;
+    });
 }
 
 // --- a figure ---------------------------------------------------------------------------
@@ -531,13 +630,18 @@ plotcore_figure* plotcore_figure_new(void)
         return new plotcore_figure;
     }
     catch (...) {
-        lastError = "out of memory";
+        fail(PLOTCORE_ERROR_INTERNAL, "out of memory");
         return nullptr;
     }
 }
 
 void plotcore_figure_free(plotcore_figure* figure)
 {
+    // Out of a function it is calling a figure cannot go: there is no figure to
+    // come back to. It is left where it is, which is a leak and no crash.
+    if (figure != nullptr && busy(figure)) {
+        return;
+    }
     delete figure;
 }
 
@@ -547,6 +651,9 @@ void plotcore_figure_free(plotcore_figure* figure)
     lastError.clear();                                                                             \
     if ((figure) == nullptr) {                                                                     \
         return fail(PLOTCORE_ERROR_ARGUMENT, "no figure");                                         \
+    }                                                                                              \
+    if (busy(figure)) {                                                                            \
+        return fail(PLOTCORE_ERROR_STATE, kBusy);                                                  \
     }
 
 #define PLOTCORE_NEED_LINE(figure, line)                                                           \
@@ -673,13 +780,10 @@ plotcore_status plotcore_set_line_reader(plotcore_figure* figure, int32_t line,
         }
         // Held by a shared pointer so the context is let go exactly once,
         // however many copies of the function the plot makes.
-        std::shared_ptr<void> held(context, [release](void* c) {
-            if (release != nullptr) {
-                release(c);
-            }
-        });
+        const std::shared_ptr<void> held = heldFor(figure, context, release);
         figure->figure.plot().setLineReader(
-            line, [reader, held](long long first, long long count, double* out) {
+            line, [figure, reader, held](long long first, long long count, double* out) {
+                const Calling calling(*figure);
                 return reader(held.get(), first, count, out) != 0;
             });
         return PLOTCORE_OK;
@@ -871,19 +975,19 @@ plotcore_status plotcore_add_envelope(plotcore_figure* figure, const int32_t* li
                                       const char* name, int32_t mean, int32_t* line)
 {
     PLOTCORE_NEED(figure)
-    if (count < 0 || (lines == nullptr && count > 0)) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "an envelope needs its lines");
-    }
-    std::vector<int> members(lines, lines + count);
-    for (const int member : members) {
-        if (!hasLine(figure, member)) {
-            return noLine(member);
+    return guarded([&]() -> plotcore_status {
+        if (count < 0 || (lines == nullptr && count > 0)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "an envelope needs its lines");
         }
-        if (!isLine(figure, member)) {
-            return fail(PLOTCORE_ERROR_STATE, "an envelope is of lines");
+        std::vector<int> members(lines, lines + count);
+        for (const int member : members) {
+            if (!hasLine(figure, member)) {
+                return noLine(member);
+            }
+            if (!isLine(figure, member)) {
+                return fail(PLOTCORE_ERROR_STATE, "an envelope is of lines");
+            }
         }
-    }
-    return guarded([&] {
         const int index =
             figure->figure.plot().addEnvelope(members, name != nullptr ? name : "", mean != 0);
         if (line != nullptr) {
@@ -1058,20 +1162,20 @@ plotcore_status plotcore_set_point_labels(plotcore_figure* figure, int32_t line,
                                           const char* const* labels, int64_t count)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    if (!isPoints(figure, line) || !figure->figure.plot().ready(line)) {
-        return fail(PLOTCORE_ERROR_STATE, "labels go to a finished scatter");
-    }
-    if (labels != nullptr && count > 0 && count != figure->figure.plot().length(line)) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "a label a point");
-    }
-    std::vector<std::string> copied;
-    if (labels != nullptr && count > 0) {
-        copied.reserve(static_cast<std::size_t>(count));
-        for (int64_t i = 0; i < count; ++i) {
-            copied.emplace_back(labels[i] != nullptr ? labels[i] : "");
+    return guarded([&]() -> plotcore_status {
+        if (!isPoints(figure, line) || !figure->figure.plot().ready(line)) {
+            return fail(PLOTCORE_ERROR_STATE, "labels go to a finished scatter");
         }
-    }
-    return guarded([&] {
+        if (labels != nullptr && count > 0 && count != figure->figure.plot().length(line)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "a label a point");
+        }
+        std::vector<std::string> copied;
+        if (labels != nullptr && count > 0) {
+            copied.reserve(static_cast<std::size_t>(count));
+            for (int64_t i = 0; i < count; ++i) {
+                copied.emplace_back(labels[i] != nullptr ? labels[i] : "");
+            }
+        }
         figure->figure.plot().setPointLabels(line, std::move(copied));
         return PLOTCORE_OK;
     });
@@ -1080,7 +1184,7 @@ plotcore_status plotcore_set_point_labels(plotcore_figure* figure, int32_t line,
 int32_t plotcore_point_at(plotcore_figure* figure, double px, double py, double reach,
                           int32_t points_only, plotcore_picked* out)
 {
-    if (figure == nullptr) {
+    if (figure == nullptr || busy(figure)) {
         return 0;
     }
     try {
@@ -1101,7 +1205,9 @@ int32_t plotcore_point_at(plotcore_figure* figure, double px, double py, double 
 
 int64_t plotcore_selection_count(const plotcore_figure* figure, int32_t line)
 {
-    return figure != nullptr ? figure->figure.selectionCount(line) : 0;
+    return answered<int64_t>(0, [&]() -> int64_t {
+        return figure != nullptr ? figure->figure.selectionCount(line) : 0;
+    });
 }
 
 plotcore_status plotcore_get_selection(const plotcore_figure* figure, int32_t line,
@@ -1165,8 +1271,10 @@ plotcore_status plotcore_set_selection(plotcore_figure* figure, int32_t line,
 plotcore_status plotcore_clear_selection(plotcore_figure* figure)
 {
     PLOTCORE_NEED(figure)
-    figure->figure.clearSelection();
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        figure->figure.clearSelection();
+        return PLOTCORE_OK;
+    });
 }
 
 uint64_t plotcore_selection_version(const plotcore_figure* figure)
@@ -1238,13 +1346,10 @@ plotcore_status plotcore_set_line_time_reader(plotcore_figure* figure, int32_t l
         }
         // Held as a line's reader is, and let go by the plot when it lets go
         // of the function -- which a failed read is.
-        std::shared_ptr<void> held(context, [release](void* c) {
-            if (release != nullptr) {
-                release(c);
-            }
-        });
+        const std::shared_ptr<void> held = heldFor(figure, context, release);
         figure->figure.plot().setLineTimeReader(
-            line, count, [reader, held](long long first, long long n, double* out) {
+            line, count, [figure, reader, held](long long first, long long n, double* out) {
+                const Calling calling(*figure);
                 return reader(held.get(), first, n, out) != 0;
             });
         return PLOTCORE_OK;
@@ -1384,13 +1489,13 @@ plotcore_status plotcore_set_number(plotcore_figure* figure, const char* name, d
             settings.*(field->member) = value;
         }
         else if (key == "highlighted") {
-            settings.highlighted = value < 0.0 ? -1 : static_cast<int>(value);
+            settings.highlighted = value < 0.0 ? -1 : wholeOf<int>(value, kMostIndex);
         }
         else if (key == "focusLine") {
-            settings.focusLine = value < 0.0 ? -1 : static_cast<int>(value);
+            settings.focusLine = value < 0.0 ? -1 : wholeOf<int>(value, kMostIndex);
         }
         else if (key == "focusElement") {
-            settings.focusElement = value < 0.0 ? -1 : static_cast<long long>(value);
+            settings.focusElement = value < 0.0 ? -1 : wholeOf<long long>(value, kMostElement);
         }
         else if (key == "colours.from") {
             settings.colours.from = std::clamp(value, 0.0, 1.0);
@@ -1420,66 +1525,63 @@ plotcore_status plotcore_set_text(plotcore_figure* figure, const char* name, con
         }
         else if (key == "grid") {
             if (!gridOf(value, settings.grid)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such grid: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such grid: ", value);
             }
         }
         else if (key == "legendCorner") {
             if (!cornerOf(value, settings.legendCorner)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such corner: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such corner: ", value);
             }
         }
         else if (key == "drawing") {
             if (!drawingOf(value, settings.drawing)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such drawing: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such drawing: ", value);
             }
         }
         else if (key == "wheelZoom") {
             if (!wheelZoomOf(value, settings.wheelZoom)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such wheel: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such wheel: ", value);
             }
         }
         else if (key == "zoomModifiers") {
             if (!zoomModifiersOf(value, settings.zoomModifiers)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT,
-                            std::string("no such zoom modifiers: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such zoom modifiers: ", value);
             }
         }
         else if (key == "frame") {
             if (!frameOf(value, settings.frame)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such frame: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such frame: ", value);
             }
         }
         else if (key == "bandButton") {
             if (!bandButtonOf(value, settings.bandButton)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such button: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such button: ", value);
             }
         }
         else if (key == "doubleClick") {
             if (!doubleClickOf(value, settings.doubleClick)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such double click: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such double click: ", value);
             }
         }
         else if (key == "selectionStyle") {
             if (!selectionStyleOf(value, settings.selectionStyle)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT,
-                            std::string("no such selection style: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such selection style: ", value);
             }
         }
         else if (key == "pointDrawing") {
             if (!pointDrawingOf(value, settings.pointDrawing)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT,
-                            std::string("no such point drawing: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such point drawing: ", value);
             }
         }
         else if (key == "colourMap") {
             if (!isRamp(value)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such map: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such map: ", value);
             }
             settings.colourMap = value;
         }
         else if (key == "colours.mode") {
             if (!isColourMode(value)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such colours: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such colours: ", value);
             }
             settings.colours.mode = value;
         }
@@ -1520,78 +1622,82 @@ plotcore_status plotcore_set_colour(plotcore_figure* figure, const char* name, p
 plotcore_status plotcore_get_bool(const plotcore_figure* figure, const char* name, int32_t* value)
 {
     PLOTCORE_NEED(figure)
-    const FigureSettings& settings = figure->figure.settings();
-    bool answer = false;
-    if (const auto* field = find(kBools, name)) {
-        answer = settings.*(field->member);
-    }
-    else if (name != nullptr && std::string_view(name) == "colours.reversed") {
-        answer = settings.colours.reversed;
-    }
-    else if (name != nullptr && std::string_view(name) == "colours.custom") {
-        answer = settings.colours.custom;
-    }
-    else if (name != nullptr && std::string_view(name) == "drawArriving") {
-        answer = figure->figure.plot().drawArriving();
-    }
-    else {
-        return noSetting(name);
-    }
-    if (value != nullptr) {
-        *value = answer ? 1 : 0;
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const FigureSettings& settings = figure->figure.settings();
+        bool answer = false;
+        if (const auto* field = find(kBools, name)) {
+            answer = settings.*(field->member);
+        }
+        else if (name != nullptr && std::string_view(name) == "colours.reversed") {
+            answer = settings.colours.reversed;
+        }
+        else if (name != nullptr && std::string_view(name) == "colours.custom") {
+            answer = settings.colours.custom;
+        }
+        else if (name != nullptr && std::string_view(name) == "drawArriving") {
+            answer = figure->figure.plot().drawArriving();
+        }
+        else {
+            return noSetting(name);
+        }
+        if (value != nullptr) {
+            *value = answer ? 1 : 0;
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_get_number(const plotcore_figure* figure, const char* name, double* value)
 {
     PLOTCORE_NEED(figure)
-    const FigureSettings& settings = figure->figure.settings();
-    const std::string_view key = name != nullptr ? name : "";
-    double answer = 0.0;
-    if (const auto* field = find(kNumbers, name)) {
-        answer = settings.*(field->member);
-    }
-    else if (key == "highlighted") {
-        answer = settings.highlighted;
-    }
-    else if (key == "focusLine") {
-        answer = settings.focusLine;
-    }
-    else if (key == "focusElement") {
-        answer = static_cast<double>(settings.focusElement);
-    }
-    else if (key == "colours.from") {
-        answer = settings.colours.from;
-    }
-    else if (key == "colours.to") {
-        answer = settings.colours.to;
-    }
-    else if (const auto* style = find(kStyle, name)) {
-        answer = figure->figure.style().*(style->member);
-    }
-    else if (key == "tickTarget") {
-        answer = figure->figure.style().tickTarget;
-    }
-    else if (key == "denseFactor") {
-        answer = figure->figure.style().denseFactor;
-    }
-    else if (key == "legendRows") {
-        answer = figure->figure.style().legendRows;
-    }
-    else if (key == "legendReach") {
-        answer = figure->figure.style().legendReach ? 1.0 : 0.0;
-    }
-    else if (key == "legendUnits") {
-        answer = figure->figure.style().legendUnits ? 1.0 : 0.0;
-    }
-    else {
-        return noSetting(name);
-    }
-    if (value != nullptr) {
-        *value = answer;
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const FigureSettings& settings = figure->figure.settings();
+        const std::string_view key = name != nullptr ? name : "";
+        double answer = 0.0;
+        if (const auto* field = find(kNumbers, name)) {
+            answer = settings.*(field->member);
+        }
+        else if (key == "highlighted") {
+            answer = settings.highlighted;
+        }
+        else if (key == "focusLine") {
+            answer = settings.focusLine;
+        }
+        else if (key == "focusElement") {
+            answer = static_cast<double>(settings.focusElement);
+        }
+        else if (key == "colours.from") {
+            answer = settings.colours.from;
+        }
+        else if (key == "colours.to") {
+            answer = settings.colours.to;
+        }
+        else if (const auto* style = find(kStyle, name)) {
+            answer = figure->figure.style().*(style->member);
+        }
+        else if (key == "tickTarget") {
+            answer = figure->figure.style().tickTarget;
+        }
+        else if (key == "denseFactor") {
+            answer = figure->figure.style().denseFactor;
+        }
+        else if (key == "legendRows") {
+            answer = figure->figure.style().legendRows;
+        }
+        else if (key == "legendReach") {
+            answer = figure->figure.style().legendReach ? 1.0 : 0.0;
+        }
+        else if (key == "legendUnits") {
+            answer = figure->figure.style().legendUnits ? 1.0 : 0.0;
+        }
+        else {
+            return noSetting(name);
+        }
+        if (value != nullptr) {
+            *value = answer;
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_get_text(const plotcore_figure* figure, const char* name, char* buffer,
@@ -1648,23 +1754,25 @@ plotcore_status plotcore_get_colour(const plotcore_figure* figure, const char* n
                                     plotcore_rgba* value)
 {
     PLOTCORE_NEED(figure)
-    if (const auto* optional = find(kOptionalColours, name)) {
+    return guarded([&]() -> plotcore_status {
+        if (const auto* optional = find(kOptionalColours, name)) {
+            if (value != nullptr) {
+                const std::optional<Rgba>& found = figure->figure.settings().*(optional->member);
+                *value = found.has_value() ? rgbaOf(*found) : plotcore_rgba{0.0, 0.0, 0.0, -1.0};
+            }
+            return PLOTCORE_OK;
+        }
+        const auto* field = find(kColours, name);
+        if (field == nullptr) {
+            return noSetting(name);
+        }
         if (value != nullptr) {
-            const std::optional<Rgba>& found = figure->figure.settings().*(optional->member);
-            *value = found.has_value() ? rgbaOf(*found) : plotcore_rgba{0.0, 0.0, 0.0, -1.0};
+            // As drawn: a colour nobody chose is the ground's.
+            const FigureSettings& settings = figure->figure.settings();
+            *value = rgbaOf(settings.colours.drawn(settings.dark).*(field->member));
         }
         return PLOTCORE_OK;
-    }
-    const auto* field = find(kColours, name);
-    if (field == nullptr) {
-        return noSetting(name);
-    }
-    if (value != nullptr) {
-        // As drawn: a colour nobody chose is the ground's.
-        const FigureSettings& settings = figure->figure.settings();
-        *value = rgbaOf(settings.colours.drawn(settings.dark).*(field->member));
-    }
-    return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_set_line_bool(plotcore_figure* figure, int32_t line, const char* name,
@@ -1722,50 +1830,33 @@ plotcore_status plotcore_set_line_text(plotcore_figure* figure, int32_t line, co
     if (value == nullptr) {
         return fail(PLOTCORE_ERROR_ARGUMENT, "no text");
     }
-    const std::string_view key = name != nullptr ? name : "";
-    if (key == "marker") {
-        MarkerShape shape = MarkerShape::Circle;
-        if (!markerShapeOf(value, shape)) {
-            return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such marker: ") + value);
-        }
-        return guarded([&] {
-            LineSettings settings = figure->figure.lineSettings(line);
-            settings.marker = shape;
-            figure->figure.setLineSettings(line, settings);
-            return PLOTCORE_OK;
-        });
-    }
-    if (key == "dash") {
-        Dash dash = Dash::Solid;
-        if (!dashOf(value, dash)) {
-            return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such dash: ") + value);
-        }
-        return guarded([&] {
-            LineSettings settings = figure->figure.lineSettings(line);
-            settings.dash = dash;
-            figure->figure.setLineSettings(line, settings);
-            return PLOTCORE_OK;
-        });
-    }
-    if (key == "markers") {
-        const std::string_view text = value;
-        if (text != "" && text != "on" && text != "off") {
-            return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such markers: ") + value);
-        }
-        return guarded([&] {
-            LineSettings settings = figure->figure.lineSettings(line);
-            settings.markers = text.empty() ? std::nullopt : std::optional<bool>(text == "on");
-            figure->figure.setLineSettings(line, settings);
-            return PLOTCORE_OK;
-        });
-    }
-    const auto* field = find(kLineTexts, name);
-    if (field == nullptr) {
-        return noSetting(name);
-    }
     return guarded([&] {
+        // Read inside the guard as well: a name this long is a string of its own.
+        const std::string_view key = name != nullptr ? name : "";
+        const std::string_view text = value;
         LineSettings settings = figure->figure.lineSettings(line);
-        settings.*(field->member) = value;
+        if (key == "marker") {
+            if (!markerShapeOf(value, settings.marker)) {
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such marker: ", value);
+            }
+        }
+        else if (key == "dash") {
+            if (!dashOf(value, settings.dash)) {
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such dash: ", value);
+            }
+        }
+        else if (key == "markers") {
+            if (text != "" && text != "on" && text != "off") {
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such markers: ", value);
+            }
+            settings.markers = text.empty() ? std::nullopt : std::optional<bool>(text == "on");
+        }
+        else if (const auto* field = find(kLineTexts, name); field != nullptr) {
+            settings.*(field->member) = value;
+        }
+        else {
+            return noSetting(name);
+        }
         figure->figure.setLineSettings(line, settings);
         return PLOTCORE_OK;
     });
@@ -1821,21 +1912,23 @@ plotcore_status plotcore_set_line_value_colours(plotcore_figure* figure, int32_t
 int64_t plotcore_line_value_colours(const plotcore_figure* figure, int32_t line, double* values,
                                     plotcore_rgba* colours, int64_t capacity)
 {
-    if (figure == nullptr || line < 0 || line >= figure->figure.plot().lineCount()) {
-        return 0;
-    }
-    const std::vector<ValueColour> stops = figure->figure.lineSettings(line).valueColours;
-    const auto count = static_cast<int64_t>(stops.size());
-    for (int64_t i = 0; i < count && capacity >= count; ++i) {
-        const ValueColour& stop = stops[static_cast<std::size_t>(i)];
-        if (values != nullptr) {
-            values[i] = stop.value;
+    return answered<int64_t>(0, [&]() -> int64_t {
+        if (figure == nullptr || line < 0 || line >= figure->figure.plot().lineCount()) {
+            return 0;
         }
-        if (colours != nullptr) {
-            colours[i] = rgbaOf(stop.colour);
+        const std::vector<ValueColour> stops = figure->figure.lineSettings(line).valueColours;
+        const auto count = static_cast<int64_t>(stops.size());
+        for (int64_t i = 0; i < count && capacity >= count; ++i) {
+            const ValueColour& stop = stops[static_cast<std::size_t>(i)];
+            if (values != nullptr) {
+                values[i] = stop.value;
+            }
+            if (colours != nullptr) {
+                colours[i] = rgbaOf(stop.colour);
+            }
         }
-    }
-    return count;
+        return count;
+    });
 }
 
 plotcore_status plotcore_set_colour_stops(plotcore_figure* figure, const plotcore_rgba* colours,
@@ -1885,11 +1978,13 @@ plotcore_status plotcore_get_line_casing(const plotcore_figure* figure, int32_t 
                                          plotcore_rgba* value)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    if (value == nullptr) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "no room for a colour");
-    }
-    *value = rgbaOf(figure->figure.lineSettings(line).casing);
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        if (value == nullptr) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "no room for a colour");
+        }
+        *value = rgbaOf(figure->figure.lineSettings(line).casing);
+        return PLOTCORE_OK;
+    });
 }
 
 namespace {
@@ -1911,17 +2006,16 @@ template<typename Change>
 plotcore_status changeReference(plotcore_figure* figure, int32_t id, Change&& change)
 {
     PLOTCORE_NEED(figure)
-    std::optional<Reference> reference = figure->figure.reference(id);
-    if (!reference) {
-        return fail(PLOTCORE_ERROR_RANGE, "no reference " + std::to_string(id));
-    }
-    const plotcore_status status = change(*reference);
-    if (status != PLOTCORE_OK) {
+    return guarded([&]() -> plotcore_status {
+        std::optional<Reference> reference = figure->figure.reference(id);
+        if (!reference) {
+            return fail(PLOTCORE_ERROR_RANGE, "no reference ", std::to_string(id));
+        }
+        const plotcore_status status = change(*reference);
+        if (status == PLOTCORE_OK) {
+            figure->figure.setReference(id, *reference);
+        }
         return status;
-    }
-    return guarded([&] {
-        figure->figure.setReference(id, *reference);
-        return PLOTCORE_OK;
     });
 }
 
@@ -1948,22 +2042,22 @@ plotcore_status plotcore_set_ticks(plotcore_figure* figure, int32_t axis, const 
                                    const char* const* labels, int64_t count)
 {
     PLOTCORE_NEED(figure)
-    if (axis != 0 && axis != 1) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "ticks are on axis 0, x, or 1, y");
-    }
-    if (count < 0 || (count > 0 && (values == nullptr || labels == nullptr))) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "no ticks");
-    }
-    std::vector<double> at(values, values + count);
-    if (std::any_of(at.begin(), at.end(), [](double v) { return !std::isfinite(v); })) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "an axis's ticks are finite");
-    }
-    std::vector<std::string> said;
-    said.reserve(static_cast<std::size_t>(count));
-    for (int64_t i = 0; i < count; ++i) {
-        said.emplace_back(labels[i] != nullptr ? labels[i] : "");
-    }
-    return guarded([&] {
+    return guarded([&]() -> plotcore_status {
+        if (axis != 0 && axis != 1) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "ticks are on axis 0, x, or 1, y");
+        }
+        if (count < 0 || (count > 0 && (values == nullptr || labels == nullptr))) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "no ticks");
+        }
+        std::vector<double> at(values, values + count);
+        if (std::any_of(at.begin(), at.end(), [](double v) { return !std::isfinite(v); })) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "an axis's ticks are finite");
+        }
+        std::vector<std::string> said;
+        said.reserve(static_cast<std::size_t>(count));
+        for (int64_t i = 0; i < count; ++i) {
+            said.emplace_back(labels[i] != nullptr ? labels[i] : "");
+        }
         figure->figure.setTicks(axis == 0 ? FigureAxis::X : FigureAxis::Y, std::move(at),
                                 std::move(said));
         return PLOTCORE_OK;
@@ -2030,68 +2124,78 @@ plotcore_status plotcore_add_rule(plotcore_figure* figure, int32_t axis, double 
                                   const char* label, int32_t* id)
 {
     PLOTCORE_NEED(figure)
-    if (axis != 0 && axis != 1) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "a rule is on axis 0, x, or 1, y");
-    }
-    Reference reference;
-    reference.kind = axis == 0 ? Reference::Kind::XRule : Reference::Kind::YRule;
-    reference.x0 = reference.y0 = value;
-    reference.label = label != nullptr ? label : "";
-    return added(figure, reference, id);
+    return guarded([&]() -> plotcore_status {
+        if (axis != 0 && axis != 1) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "a rule is on axis 0, x, or 1, y");
+        }
+        Reference reference;
+        reference.kind = axis == 0 ? Reference::Kind::XRule : Reference::Kind::YRule;
+        reference.x0 = reference.y0 = value;
+        reference.label = label != nullptr ? label : "";
+        return added(figure, reference, id);
+    });
 }
 
 plotcore_status plotcore_add_slope(plotcore_figure* figure, double x0, double y0, double slope,
                                    const char* label, int32_t* id)
 {
     PLOTCORE_NEED(figure)
-    Reference reference;
-    reference.kind = Reference::Kind::Slope;
-    reference.x0 = x0;
-    reference.y0 = y0;
-    reference.slope = slope;
-    reference.label = label != nullptr ? label : "";
-    return added(figure, reference, id);
+    return guarded([&]() -> plotcore_status {
+        Reference reference;
+        reference.kind = Reference::Kind::Slope;
+        reference.x0 = x0;
+        reference.y0 = y0;
+        reference.slope = slope;
+        reference.label = label != nullptr ? label : "";
+        return added(figure, reference, id);
+    });
 }
 
 plotcore_status plotcore_add_box(plotcore_figure* figure, double x0, double x1, double y0,
                                  double y1, const char* label, int32_t* id)
 {
     PLOTCORE_NEED(figure)
-    Reference reference;
-    reference.kind = Reference::Kind::Box;
-    reference.x0 = x0;
-    reference.x1 = x1;
-    reference.y0 = y0;
-    reference.y1 = y1;
-    reference.label = label != nullptr ? label : "";
-    return added(figure, reference, id);
+    return guarded([&]() -> plotcore_status {
+        Reference reference;
+        reference.kind = Reference::Kind::Box;
+        reference.x0 = x0;
+        reference.x1 = x1;
+        reference.y0 = y0;
+        reference.y1 = y1;
+        reference.label = label != nullptr ? label : "";
+        return added(figure, reference, id);
+    });
 }
 
 plotcore_status plotcore_add_text(plotcore_figure* figure, double x, double y, const char* text,
                                   int32_t* id)
 {
     PLOTCORE_NEED(figure)
-    if (text == nullptr) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "no text");
-    }
-    Reference reference;
-    reference.kind = Reference::Kind::Text;
-    reference.x0 = x;
-    reference.y0 = y;
-    reference.label = text;
-    return added(figure, reference, id);
+    return guarded([&]() -> plotcore_status {
+        if (text == nullptr) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "no text");
+        }
+        Reference reference;
+        reference.kind = Reference::Kind::Text;
+        reference.x0 = x;
+        reference.y0 = y;
+        reference.label = text;
+        return added(figure, reference, id);
+    });
 }
 
 plotcore_status plotcore_add_point(plotcore_figure* figure, double x, double y, const char* label,
                                    int32_t* id)
 {
     PLOTCORE_NEED(figure)
-    Reference reference;
-    reference.kind = Reference::Kind::Point;
-    reference.x0 = x;
-    reference.y0 = y;
-    reference.label = label != nullptr ? label : "";
-    return added(figure, reference, id);
+    return guarded([&]() -> plotcore_status {
+        Reference reference;
+        reference.kind = Reference::Kind::Point;
+        reference.x0 = x;
+        reference.y0 = y;
+        reference.label = label != nullptr ? label : "";
+        return added(figure, reference, id);
+    });
 }
 
 plotcore_status plotcore_set_reference_bool(plotcore_figure* figure, int32_t id, const char* name,
@@ -2175,17 +2279,17 @@ plotcore_status plotcore_set_reference_text(plotcore_figure* figure, int32_t id,
         }
         else if (key == "marker") {
             if (!markerShapeOf(value, reference.marker)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such marker: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such marker: ", value);
             }
         }
         else if (key == "dash") {
             if (!dashOf(value, reference.dash)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such dash: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such dash: ", value);
             }
         }
         else if (key == "across" || key == "down") {
             if (!alignOf(value, key == "across" ? reference.across : reference.down)) {
-                return fail(PLOTCORE_ERROR_ARGUMENT, std::string("no such alignment: ") + value);
+                return fail(PLOTCORE_ERROR_ARGUMENT, "no such alignment: ", value);
             }
         }
         else {
@@ -2224,7 +2328,7 @@ plotcore_status plotcore_remove_reference(plotcore_figure* figure, int32_t id)
     return guarded([&] {
         return figure->figure.removeReference(id)
                    ? PLOTCORE_OK
-                   : fail(PLOTCORE_ERROR_RANGE, "no reference " + std::to_string(id));
+                   : fail(PLOTCORE_ERROR_RANGE, "no reference ", std::to_string(id));
     });
 }
 
@@ -2258,28 +2362,32 @@ plotcore_status plotcore_get_line_bool(const plotcore_figure* figure, int32_t li
                                        const char* name, int32_t* value)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    const auto* field = find(kLineBools, name);
-    if (field == nullptr) {
-        return noSetting(name);
-    }
-    if (value != nullptr) {
-        *value = figure->figure.lineSettings(line).*(field->member) ? 1 : 0;
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const auto* field = find(kLineBools, name);
+        if (field == nullptr) {
+            return noSetting(name);
+        }
+        if (value != nullptr) {
+            *value = figure->figure.lineSettings(line).*(field->member) ? 1 : 0;
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_get_line_number(const plotcore_figure* figure, int32_t line,
                                          const char* name, double* value)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    const auto* field = find(kLineNumbers, name);
-    if (field == nullptr) {
-        return noSetting(name);
-    }
-    if (value != nullptr) {
-        *value = figure->figure.lineSettings(line).*(field->member);
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const auto* field = find(kLineNumbers, name);
+        if (field == nullptr) {
+            return noSetting(name);
+        }
+        if (value != nullptr) {
+            *value = figure->figure.lineSettings(line).*(field->member);
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_get_line_text(const plotcore_figure* figure, int32_t line,
@@ -2287,34 +2395,36 @@ plotcore_status plotcore_get_line_text(const plotcore_figure* figure, int32_t li
                                        int64_t* length)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    if (name != nullptr && std::string_view(name) == "dash") {
+    return guarded([&]() -> plotcore_status {
+        if (name != nullptr && std::string_view(name) == "dash") {
+            return guarded([&] {
+                return copyText(dashName(figure->figure.lineSettings(line).dash), buffer, capacity,
+                                length);
+            });
+        }
+        if (name != nullptr && std::string_view(name) == "marker") {
+            return guarded([&] {
+                return copyText(markerShapeName(figure->figure.lineSettings(line).marker), buffer,
+                                capacity, length);
+            });
+        }
+        if (name != nullptr && std::string_view(name) == "markers") {
+            const std::optional<bool> markers = figure->figure.lineSettings(line).markers;
+            return guarded([&] {
+                return copyText(!markers.has_value() ? ""
+                                : *markers           ? "on"
+                                                     : "off",
+                                buffer, capacity, length);
+            });
+        }
+        const auto* field = find(kLineTexts, name);
+        if (field == nullptr) {
+            return noSetting(name);
+        }
         return guarded([&] {
-            return copyText(dashName(figure->figure.lineSettings(line).dash), buffer, capacity,
+            return copyText(figure->figure.lineSettings(line).*(field->member), buffer, capacity,
                             length);
         });
-    }
-    if (name != nullptr && std::string_view(name) == "marker") {
-        return guarded([&] {
-            return copyText(markerShapeName(figure->figure.lineSettings(line).marker), buffer,
-                            capacity, length);
-        });
-    }
-    if (name != nullptr && std::string_view(name) == "markers") {
-        const std::optional<bool> markers = figure->figure.lineSettings(line).markers;
-        return guarded([&] {
-            return copyText(!markers.has_value() ? ""
-                            : *markers           ? "on"
-                                                 : "off",
-                            buffer, capacity, length);
-        });
-    }
-    const auto* field = find(kLineTexts, name);
-    if (field == nullptr) {
-        return noSetting(name);
-    }
-    return guarded([&] {
-        return copyText(figure->figure.lineSettings(line).*(field->member), buffer, capacity,
-                        length);
     });
 }
 
@@ -2322,14 +2432,16 @@ plotcore_status plotcore_get_line_colour(const plotcore_figure* figure, int32_t 
                                          plotcore_rgba* value)
 {
     PLOTCORE_NEED_LINE(figure, line)
-    const LineSettings settings = figure->figure.lineSettings(line);
-    if (has != nullptr) {
-        *has = settings.colour.has_value() ? 1 : 0;
-    }
-    if (value != nullptr && settings.colour.has_value()) {
-        *value = rgbaOf(*settings.colour);
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const LineSettings settings = figure->figure.lineSettings(line);
+        if (has != nullptr) {
+            *has = settings.colour.has_value() ? 1 : 0;
+        }
+        if (value != nullptr && settings.colour.has_value()) {
+            *value = rgbaOf(*settings.colour);
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_set_style(plotcore_figure* figure, const char* name, double value)
@@ -2345,10 +2457,10 @@ plotcore_status plotcore_set_style(plotcore_figure* figure, const char* name, do
             style.*(field->member) = value;
         }
         else if (key == "tickTarget") {
-            style.tickTarget = std::max(1, static_cast<int>(value));
+            style.tickTarget = std::max(1, wholeOf<int>(value, kMostIndex));
         }
         else if (key == "denseFactor") {
-            style.denseFactor = std::max(1, static_cast<int>(value));
+            style.denseFactor = std::max(1, wholeOf<int>(value, kMostIndex));
         }
         else if (key == "legendRows") {
             style.legendRows = static_cast<int>(std::min(value, 1e6));
@@ -2384,15 +2496,18 @@ plotcore_status plotcore_set_text_measure_digits(plotcore_figure* figure, plotco
     return guarded([&] {
         TextMeasure measure;
         if (width != nullptr) {
-            measure.width = [width, context](const std::string& text, TextRole role) {
+            measure.width = [figure, width, context](const std::string& text, TextRole role) {
+                const Calling calling(*figure);
                 return width(context, text.c_str(), static_cast<int32_t>(role));
             };
-            measure.height = [height, context](TextRole role) {
+            measure.height = [figure, height, context](TextRole role) {
+                const Calling calling(*figure);
                 return height(context, static_cast<int32_t>(role));
             };
         }
         if (digits != nullptr) {
-            measure.digits = [digits, context](TextRole role) {
+            measure.digits = [figure, digits, context](TextRole role) {
+                const Calling calling(*figure);
                 return digits(context, static_cast<int32_t>(role));
             };
         }
@@ -2408,11 +2523,13 @@ plotcore_status plotcore_set_size(plotcore_figure* figure, double width, double 
                                   double pixel_ratio)
 {
     PLOTCORE_NEED(figure)
-    if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(pixel_ratio)) {
-        return fail(PLOTCORE_ERROR_ARGUMENT, "a size is finite");
-    }
-    figure->figure.setSize(width, height, pixel_ratio);
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(pixel_ratio)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "a size is finite");
+        }
+        figure->figure.setSize(width, height, pixel_ratio);
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_wheel(plotcore_figure* figure, double px, double py, double angle_delta,
@@ -2467,22 +2584,28 @@ plotcore_status plotcore_double_click(plotcore_figure* figure, double px, double
 plotcore_status plotcore_hover(plotcore_figure* figure, double px, double py)
 {
     PLOTCORE_NEED(figure)
-    figure->figure.hover(px, py);
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        figure->figure.hover(px, py);
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_leave(plotcore_figure* figure)
 {
     PLOTCORE_NEED(figure)
-    figure->figure.leave();
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        figure->figure.leave();
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_reset_view(plotcore_figure* figure)
 {
     PLOTCORE_NEED(figure)
-    figure->figure.resetView();
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        figure->figure.resetView();
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_set_view(plotcore_figure* figure, double x0, double x1, double y0,
@@ -2513,44 +2636,50 @@ plotcore_status plotcore_set_x_view(plotcore_figure* figure, double x0, double x
 plotcore_status plotcore_zoom(const plotcore_figure* figure, double* x, double* y)
 {
     PLOTCORE_NEED(figure)
-    const ViewZoom zoom = figure->figure.zoom();
-    if (x != nullptr) {
-        *x = zoom.x;
-    }
-    if (y != nullptr) {
-        *y = zoom.y;
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const ViewZoom zoom = figure->figure.zoom();
+        if (x != nullptr) {
+            *x = zoom.x;
+        }
+        if (y != nullptr) {
+            *y = zoom.y;
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 plotcore_status plotcore_view(const plotcore_figure* figure, double* x0, double* x1, double* y0,
                               double* y1)
 {
     PLOTCORE_NEED(figure)
-    const Camera& camera = figure->figure.camera();
-    if (x0 != nullptr) {
-        *x0 = camera.viewMinX();
-    }
-    if (x1 != nullptr) {
-        *x1 = camera.viewMaxX();
-    }
-    if (y0 != nullptr) {
-        *y0 = camera.viewMinY();
-    }
-    if (y1 != nullptr) {
-        *y1 = camera.viewMaxY();
-    }
-    return PLOTCORE_OK;
+    return guarded([&]() -> plotcore_status {
+        const Camera& camera = figure->figure.camera();
+        if (x0 != nullptr) {
+            *x0 = camera.viewMinX();
+        }
+        if (x1 != nullptr) {
+            *x1 = camera.viewMaxX();
+        }
+        if (y0 != nullptr) {
+            *y0 = camera.viewMinY();
+        }
+        if (y1 != nullptr) {
+            *y1 = camera.viewMaxY();
+        }
+        return PLOTCORE_OK;
+    });
 }
 
 int32_t plotcore_takes_wheel(const plotcore_figure* figure, int32_t modifiers)
 {
-    return figure != nullptr && figure->figure.takesWheel(modifiersOf(modifiers)) ? 1 : 0;
+    return answered<int32_t>(0, [&]() -> int32_t {
+        return figure != nullptr && figure->figure.takesWheel(modifiersOf(modifiers)) ? 1 : 0;
+    });
 }
 
 int32_t plotcore_line_view(plotcore_figure* figure, int32_t line, double* view)
 {
-    if (figure == nullptr || view == nullptr) {
+    if (figure == nullptr || busy(figure) || view == nullptr) {
         return 0;
     }
     try {
@@ -2572,7 +2701,7 @@ int32_t plotcore_line_view(plotcore_figure* figure, int32_t line, double* view)
 int32_t plotcore_data_at(plotcore_figure* figure, double px, double py, int32_t line, double* x,
                          double* y)
 {
-    if (figure == nullptr) {
+    if (figure == nullptr || busy(figure)) {
         return 0;
     }
     try {
@@ -2596,7 +2725,7 @@ int32_t plotcore_data_at(plotcore_figure* figure, double px, double py, int32_t 
 int32_t plotcore_pixel_at(plotcore_figure* figure, double x, double y, int32_t line, double* px,
                           double* py)
 {
-    if (figure == nullptr) {
+    if (figure == nullptr || busy(figure)) {
         return 0;
     }
     try {
@@ -2619,7 +2748,7 @@ int32_t plotcore_pixel_at(plotcore_figure* figure, double x, double y, int32_t l
 
 int32_t plotcore_line_at(plotcore_figure* figure, double px, double py, double reach)
 {
-    if (figure == nullptr) {
+    if (figure == nullptr || busy(figure)) {
         return -1;
     }
     try {
@@ -2666,8 +2795,9 @@ namespace {
 
 plotcore_scene* snapshot(plotcore_figure* figure, const SceneRequest& request)
 {
-    if (figure == nullptr) {
-        lastError = "no figure";
+    if (figure == nullptr || busy(figure)) {
+        fail(figure == nullptr ? PLOTCORE_ERROR_ARGUMENT : PLOTCORE_ERROR_STATE,
+             figure == nullptr ? "no figure" : kBusy);
         return nullptr;
     }
     lastError.clear();
@@ -2736,10 +2866,10 @@ plotcore_scene* snapshot(plotcore_figure* figure, const SceneRequest& request)
         return out.release();
     }
     catch (const std::exception& error) {
-        lastError = error.what();
+        fail(PLOTCORE_ERROR_INTERNAL, error.what());
     }
     catch (...) {
-        lastError = "unknown failure";
+        fail(PLOTCORE_ERROR_INTERNAL, "unknown failure");
     }
     return nullptr;
 }
@@ -2780,12 +2910,14 @@ plotcore_scene* plotcore_scene_request_new(plotcore_figure* figure,
 
 uint64_t plotcore_generation(const plotcore_figure* figure)
 {
-    return figure != nullptr ? figure->figure.generation() : 0;
+    return answered<uint64_t>(
+        0, [&]() -> uint64_t { return figure != nullptr ? figure->figure.generation() : 0; });
 }
 
 uint64_t plotcore_lines_generation(const plotcore_figure* figure)
 {
-    return figure != nullptr ? figure->figure.linesGeneration() : 0;
+    return answered<uint64_t>(
+        0, [&]() -> uint64_t { return figure != nullptr ? figure->figure.linesGeneration() : 0; });
 }
 
 int64_t plotcore_lines_drawn(const plotcore_figure* figure)
@@ -2841,19 +2973,19 @@ plotcore_rect plotcore_scene_area(const plotcore_scene* scene)
 void plotcore_scene_view(const plotcore_scene* scene, double* x0, double* x1, double* y0,
                          double* y1)
 {
-    const Scene empty;
-    const Scene& s = scene != nullptr ? scene->scene : empty;
+    const Span x = scene != nullptr ? scene->scene.x : Span{};
+    const Span y = scene != nullptr ? scene->scene.y : Span{};
     if (x0 != nullptr) {
-        *x0 = s.x.low;
+        *x0 = x.low;
     }
     if (x1 != nullptr) {
-        *x1 = s.x.high;
+        *x1 = x.high;
     }
     if (y0 != nullptr) {
-        *y0 = s.y.low;
+        *y0 = y.low;
     }
     if (y1 != nullptr) {
-        *y1 = s.y.high;
+        *y1 = y.high;
     }
 }
 
@@ -2908,7 +3040,7 @@ plotcore_status plotcore_scene_line(const plotcore_scene* scene, int64_t index,
                                     plotcore_line_info* out)
 {
     if (!hasDrawn(scene, index) || out == nullptr) {
-        return fail(PLOTCORE_ERROR_RANGE, "no drawn line " + std::to_string(index));
+        return fail(PLOTCORE_ERROR_RANGE, "no drawn line ", std::to_string(index));
     }
     const DrawnLine& line = scene->scene.lines[static_cast<std::size_t>(index)];
     out->line = line.line;
@@ -3172,7 +3304,7 @@ plotcore_status plotcore_scene_under(const plotcore_scene* scene, int64_t index,
 {
     if (scene == nullptr || out == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= scene->under.size()) {
-        return fail(PLOTCORE_ERROR_RANGE, "no mark " + std::to_string(index) + " under the lines");
+        return fail(PLOTCORE_ERROR_RANGE, "no such mark under the lines: ", std::to_string(index));
     }
     *out = scene->under[static_cast<std::size_t>(index)];
     return PLOTCORE_OK;
@@ -3187,7 +3319,7 @@ plotcore_status plotcore_scene_over(const plotcore_scene* scene, int64_t index, 
 {
     if (scene == nullptr || out == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= scene->over.size()) {
-        return fail(PLOTCORE_ERROR_RANGE, "no mark " + std::to_string(index) + " over the lines");
+        return fail(PLOTCORE_ERROR_RANGE, "no such mark over the lines: ", std::to_string(index));
     }
     *out = scene->over[static_cast<std::size_t>(index)];
     return PLOTCORE_OK;
@@ -3203,7 +3335,7 @@ plotcore_status plotcore_scene_legend(const plotcore_scene* scene, int64_t index
 {
     if (scene == nullptr || out == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= scene->scene.legend.size()) {
-        return fail(PLOTCORE_ERROR_RANGE, "no legend entry " + std::to_string(index));
+        return fail(PLOTCORE_ERROR_RANGE, "no legend entry ", std::to_string(index));
     }
     const LegendEntry& entry = scene->scene.legend[static_cast<std::size_t>(index)];
     out->line = entry.line;

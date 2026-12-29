@@ -132,31 +132,44 @@ void swapSlots(PointTree& tree, std::uint32_t a, std::uint32_t b)
 }
 
 /// Everything a slot carries, moved to the order `order` names: slot `i`
-/// becomes what slot `order[i]` was.
+/// becomes what slot `order[i]` was. All of it or, where there is no memory for
+/// that, none of it: a tree whose x had moved and whose y had not would be
+/// other points from then on. So whatever is needed is asked for first.
 void reorder(PointTree& tree, const std::vector<std::uint32_t>& order)
 {
     const std::size_t n = order.size();
-    const auto moved = [&](auto& values, std::size_t width) {
+    std::vector<double> places(tree.x.size());
+    std::vector<std::uint32_t> elements(tree.element.size());
+    std::vector<std::uint8_t> colours(tree.rgba.size());
+    const auto moved = [&](auto& values, auto& out, std::size_t width) noexcept {
         if (values.empty()) {
             return;
         }
-        std::remove_reference_t<decltype(values)> out(values.size());
-        parallelFor(piecesOf(n), [&](long long piece) {
-            const std::size_t from = static_cast<std::size_t>(piece) * kPiece;
+        const auto piece = [&](long long p) {
+            const std::size_t from = static_cast<std::size_t>(p) * kPiece;
             const std::size_t to = std::min(n, from + kPiece);
             for (std::size_t i = from; i < to; ++i) {
                 for (std::size_t c = 0; c < width; ++c) {
                     out[width * i + c] = values[width * order[i] + c];
                 }
             }
-        });
+        };
+        try {
+            parallelFor(piecesOf(n), piece);
+        }
+        catch (...) {
+            // The pool had no room for the job, and a piece asks for none.
+            for (long long p = 0; p < piecesOf(n); ++p) {
+                piece(p);
+            }
+        }
         values.swap(out);
     };
-    moved(tree.x, 1);
-    moved(tree.y, 1);
-    moved(tree.element, 1);
-    moved(tree.values, 1);
-    moved(tree.rgba, 4);
+    moved(tree.x, places, 1);
+    moved(tree.y, places, 1);
+    moved(tree.values, places, 1);
+    moved(tree.element, elements, 1);
+    moved(tree.rgba, colours, 4);
 }
 
 /// Splits nodes into the vector it is given, and closes them.
@@ -334,7 +347,7 @@ struct Builder
 };
 
 /// Order the tree's points for its scales and build its nodes.
-void build(PointTree& tree)
+void buildNodes(PointTree& tree)
 {
     tree.nodes.clear();
     tree.drawable = 0;
@@ -394,11 +407,15 @@ void build(PointTree& tree)
     // the order of the quantised quadtree. Two points that share a code keep
     // the order they were in, which is the order they were handed over in.
     const double quanta = static_cast<double>(1u << kQuantumBits);
-    const double xScale = xh > xl ? quanta / (xh - xl) : 0.0;
-    const double yScale = yh > yl ? quanta / (yh - yl) : 0.0;
-    const auto quantum = [&](double position, double low, double scale) {
-        const double q = (position - low) * scale;
-        return static_cast<std::uint32_t>(std::clamp(q, 0.0, quanta - 1.0));
+    // Halved where the extent is more than a double holds, and never a NaN:
+    // points closer together than a scale can say share a cell.
+    const double xHalf = std::isfinite(xh - xl) ? 1.0 : 0.5;
+    const double yHalf = std::isfinite(yh - yl) ? 1.0 : 0.5;
+    const double xScale = xh > xl ? quanta / (xh * xHalf - xl * xHalf) : 0.0;
+    const double yScale = yh > yl ? quanta / (yh * yHalf - yl * yHalf) : 0.0;
+    const auto quantum = [&](double position, double low, double half, double scale) {
+        const double q = (position * half - low * half) * scale;
+        return q > 0.0 ? static_cast<std::uint32_t>(std::min(q, quanta - 1.0)) : 0U;
     };
     std::vector<std::uint64_t> keys(placed);
     parallelFor(pieces, [&](long long p) {
@@ -409,8 +426,8 @@ void build(PointTree& tree)
             const double x = pointPosition(tree.x[i], tree.xLog);
             const double y = pointPosition(tree.y[i], tree.yLog);
             if (std::isfinite(x) && std::isfinite(y)) {
-                const std::uint32_t code =
-                    spread(quantum(x, xl, xScale)) | (spread(quantum(y, yl, yScale)) << 1);
+                const std::uint32_t code = spread(quantum(x, xl, xHalf, xScale)) |
+                                           (spread(quantum(y, yl, yHalf, yScale)) << 1);
                 keys[at++] = (std::uint64_t{code} << 32) | i;
             }
         }
@@ -524,6 +541,21 @@ void build(PointTree& tree)
         }
     }
     nodes.shrink_to_fit();
+}
+
+/// buildNodes(), or a tree that says it was never built: without nodes, which
+/// draws nothing, and of no generation, which the next frame builds.
+void build(PointTree& tree)
+{
+    try {
+        buildNodes(tree);
+    }
+    catch (...) {
+        tree.nodes.clear();
+        tree.drawable = 0;
+        tree.generation = 0;
+        throw;
+    }
 }
 
 } // namespace
@@ -702,6 +734,22 @@ void drawnPoints(const PointTree& tree, const PointSelection* selection, const P
         scratch.cells.assign(cellCount, 0);
     }
     std::uint64_t* cells = scratch.cells.data();
+    // The cells are empty between frames. A frame that is not finished leaves
+    // its points in them, which are slots of a tree the next may not have.
+    struct Unfinished
+    {
+        PointScratch& scratch;
+        bool finished = false;
+        explicit Unfinished(PointScratch& s) : scratch(s) {}
+        ~Unfinished()
+        {
+            if (!finished) {
+                scratch.cells.clear();
+            }
+        }
+        Unfinished(const Unfinished&) = delete;
+        Unfinished& operator=(const Unfinished&) = delete;
+    } frameOf(scratch);
     // A point as one word, ordered as it is drawn: whether it is selected,
     // then its element; and its slot, plus one so no point is the empty cell.
     const auto wordOf = [&](std::uint32_t slot) {
@@ -739,6 +787,11 @@ void drawnPoints(const PointTree& tree, const PointSelection* selection, const P
                 std::copy(from, from + (kept.x1 - kept.x0), cells + (y - y0) * nx + (kept.x0 - x0));
             }
         }
+    }
+
+    // Not a frame's memory again until this one is through with it.
+    if (memory != nullptr) {
+        memory->valid = false;
     }
 
     // The rest of the buffer, walked: whole when nothing was kept, or the
@@ -873,6 +926,7 @@ void drawnPoints(const PointTree& tree, const PointSelection* selection, const P
             }
         }
     });
+    frameOf.finished = true;
     if (memory != nullptr) {
         memory->valid = remember;
         memory->cellX = frame.cellX;

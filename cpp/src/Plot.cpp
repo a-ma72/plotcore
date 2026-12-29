@@ -63,6 +63,24 @@ TimeBase everyOther(const TimeBase& time)
 /// spans at most two: it is a column's elements, rounded up to a power of two.
 constexpr double kUnevenColumns = 4.0;
 
+/// The longest line, and the most values of a map: every element's number is
+/// one a double counts exactly, and a bucket's worth more is still a number.
+constexpr long long kMaxLineLength = 1LL << 53;
+
+namespace {
+
+/// The first element of `count`, `step` apart from `start`, that `x` is not
+/// past; none and all of them included.
+long long elementPast(double x, double start, double step, long long count)
+{
+    const double position = std::ceil((x - start) / step);
+    // An infinity less another is no place, as neither is an x that is none.
+    return position > 0.0 ? static_cast<long long>(std::min(position, static_cast<double>(count)))
+                          : 0;
+}
+
+} // namespace
+
 struct Plot::Line
 {
     std::string name;
@@ -363,7 +381,13 @@ int Plot::beginLine(long long count, std::string name)
 {
     ++generation_;
     const int line = reserveLine(std::move(name));
-    beginReservedLine(line, count);
+    try {
+        beginReservedLine(line, count);
+    }
+    catch (...) {
+        lines_.pop_back(); // no line, rather than one nobody has the number of
+        throw;
+    }
     return line;
 }
 
@@ -384,6 +408,9 @@ void Plot::beginReservedLine(int line, long long count)
         throw std::logic_error("plotcore::Plot: only a reserved line is begun");
     }
     const long long length = std::max<long long>(count, 0);
+    if (length > kMaxLineLength) {
+        throw std::length_error("plotcore::Plot: a line of more elements than can be counted");
+    }
     // Its share is counted among the lines held, as a line begun with its
     // number would have been: a reserved line is one of them already.
     const long long each = lineBudget() / std::max(lineKindCount(), 1);
@@ -479,8 +506,14 @@ int Plot::addPoints(const double* x, const double* y, long long count, std::stri
         throw std::length_error("plotcore::Plot: a scatter holds at most 2^31 - 2 points");
     }
     const int line = beginPoints(count, std::move(name));
-    appendPoints(line, x, y, count);
-    finishLine(line);
+    try {
+        appendPoints(line, x, y, count);
+        finishLine(line);
+    }
+    catch (...) {
+        lines_.pop_back();
+        throw;
+    }
     return line;
 }
 
@@ -517,7 +550,13 @@ void Plot::appendPoints(int line, const double* x, const double* y, long long co
         throw std::length_error("plotcore::Plot: a scatter holds at most 2^31 - 2 points");
     }
     held.arrivingX.insert(held.arrivingX.end(), x, x + count);
-    held.arrivingY.insert(held.arrivingY.end(), y, y + count);
+    try {
+        held.arrivingY.insert(held.arrivingY.end(), y, y + count);
+    }
+    catch (...) {
+        held.arrivingX.resize(held.arrivingY.size()); // an x a y, always
+        throw;
+    }
 }
 
 void Plot::setPointValues(int line, const double* values, long long count)
@@ -771,8 +810,7 @@ std::vector<BandStation> Plot::foldEnvelope(const Line& held, const ColumnGrid& 
             if (time != nullptr) {
                 return timeBefore(member, *time, count, x, false);
             }
-            const double position = std::ceil((x - startOf(member)) / stepOf(member));
-            return static_cast<long long>(std::clamp(position, 0.0, static_cast<double>(count)));
+            return elementPast(x, startOf(member), stepOf(member), count);
         };
         const auto xAt = [&](long long i) {
             return time != nullptr ? timeAt(member, *time, i, false)
@@ -948,8 +986,7 @@ std::vector<BandStation> Plot::drawBand(int line, const ColumnGrid& grid) const
         if (time != nullptr) {
             return time->before(count, x);
         }
-        const double position = std::ceil((x - startOf(held)) / stepOf(held));
-        return static_cast<long long>(std::clamp(position, 0.0, static_cast<double>(count)));
+        return elementPast(x, startOf(held), stepOf(held), count);
     };
     // Along x, whichever way the samples run: a column's samples are the run
     // between its two edges, and the sample past either end is beside it.
@@ -1024,6 +1061,9 @@ void Plot::setGrid(int line, const double* x, long long xCount, const double* y,
     if (xCount < 0 || yCount < 0) {
         throw std::invalid_argument("plotcore::Plot: a map has no fewer than no nodes");
     }
+    if (yCount > 0 && xCount > kMaxLineLength / yCount) {
+        throw std::length_error("plotcore::Plot: a map of more values than can be counted");
+    }
     const long long count = xCount * yCount;
     if ((xCount > 0 && x == nullptr) || (yCount > 0 && y == nullptr) ||
         (count > 0 && values == nullptr)) {
@@ -1032,9 +1072,14 @@ void Plot::setGrid(int line, const double* x, long long xCount, const double* y,
     if (!ascendingNodes(x, xCount) || !ascendingNodes(y, yCount)) {
         throw std::invalid_argument("plotcore::Plot: a map's nodes are finite and ascending");
     }
-    held.gridX.assign(x, x + xCount);
-    held.gridY.assign(y, y + yCount);
-    held.gridValues.assign(values, values + count);
+    // Copied before anything of the map it was is let go: a map is its nodes
+    // and as many values as they ask for, or it is the one before.
+    std::vector<double> nodesX(x, x + xCount);
+    std::vector<double> nodesY(y, y + yCount);
+    std::vector<double> copied(values, values + count);
+    held.gridX = std::move(nodesX);
+    held.gridY = std::move(nodesY);
+    held.gridValues = std::move(copied);
     if (held.gridMask.size() != held.gridValues.size()) {
         held.gridMask.clear();
     }
@@ -1252,6 +1297,10 @@ void Plot::setLineTimeReader(int line, long long count, LineReader reader)
         setLineTime(line, nullptr, 0);
         return;
     }
+    if (count > kMaxLineLength) {
+        throw std::length_error("plotcore::Plot: a time base of more elements than can be "
+                                "counted");
+    }
     // Read whole, in pieces, into what is kept; the line keeps what it had
     // until the read has succeeded. Each piece is held in stretches and
     // joined to the ones before, and once they outgrow the allowance only
@@ -1437,11 +1486,13 @@ void Plot::armViewTime(const Line& line, long long from, long long to) const
     const long long margin = std::min(width / 2, (kViewTime - width) / 2);
     const long long readFrom = std::max<long long>(from - margin, 0);
     const long long readTo = std::min(to + margin, read.length);
-    line.viewTime.resize(static_cast<std::size_t>(readTo - readFrom));
-    if (!read.reader(readFrom, readTo - readFrom, line.viewTime.data())) {
-        line.viewTime.clear();
+    // Let go before the read: elements under another's first would be believed.
+    line.viewTime.clear();
+    std::vector<double> times(static_cast<std::size_t>(readTo - readFrom));
+    if (!read.reader(readFrom, readTo - readFrom, times.data())) {
         return;
     }
+    line.viewTime = std::move(times);
     line.viewTimeFirst = readFrom;
 }
 
@@ -1646,7 +1697,7 @@ long long Plot::baseBucket(int line) const
 
 void Plot::setPaneColumns(int columns)
 {
-    columns_ = std::max(columns, 1);
+    columns_ = std::clamp(columns, 1, kMaxPoints);
 }
 
 void Plot::setView(double xLow, double xHigh, bool xLog)
@@ -2193,8 +2244,7 @@ DrawnColumns Plot::drawColumns(int line, const ColumnGrid& grid) const
         if (time != nullptr) {
             return timeBefore(held, *time, count, x, false, &approximate);
         }
-        const double position = std::ceil((x - startOf(held)) / stepOf(held));
-        return static_cast<long long>(std::clamp(position, 0.0, static_cast<double>(count)));
+        return elementPast(x, startOf(held), stepOf(held), count);
     };
 
     // What is kept, moved to where this grid wants it, and the run of columns

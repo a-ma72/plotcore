@@ -73,11 +73,14 @@ def _copied(call) -> str:
     _check(call(None, 0, ctypes.byref(length)))
     buffer = ctypes.create_string_buffer(length.value + 1)
     _check(call(buffer, length.value + 1, None))
-    return buffer.value.decode("utf-8")
+    # A name another host wrote may be no UTF-8: a character of it is lost and
+    # not the picture it is in.
+    return buffer.value.decode("utf-8", "replace")
 
 
 def _encode(text: Optional[str]) -> bytes:
-    return (text or "").encode("utf-8")
+    # A file's name can hold what no text does, and names a line all the same.
+    return (text or "").encode("utf-8", "replace")
 
 
 def _array(values) -> np.ndarray:
@@ -722,7 +725,8 @@ class Figure:
     def set_line_reader(self, line: int,
                         reader: Optional[Callable[[int, int], Sequence[float]]]) -> None:
         """Where a closer look finer than the line is held at reads from:
-        `reader(first, count)` returns that many values, or raises."""
+        `reader(first, count)` returns that many values, or raises. It may ask
+        this figure and not change it: that raises an Error."""
         if reader is None:
             _check(_lib.plotcore_set_line_reader(self._handle, line, _native.READER(),
                                                  None, _native.FREE_CONTEXT()))
@@ -969,14 +973,14 @@ class Figure:
         how tall a digit on it is, which says how close the numbers up an axis
         can be; without it, three fifths of the line."""
         if width is None or height is None:
-            self._measure = None
             _check(_lib.plotcore_set_text_measure(self._handle, _native.TEXT_WIDTH(),
                                                   _native.TEXT_HEIGHT(), None))
+            self._measure = None
             return
 
         def measure_width(_context, text, role):
             try:
-                return float(width(text.decode("utf-8"), TextRole(role)))
+                return float(width(text.decode("utf-8", "replace"), TextRole(role)))
             except Exception:  # noqa: BLE001 -- an exception must not cross into C
                 return 0.0
 
@@ -992,11 +996,13 @@ class Figure:
             except Exception:  # noqa: BLE001
                 return 0.0
 
-        # Held by the figure: the C side calls these on every scene.
-        self._measure = (_native.TEXT_WIDTH(measure_width), _native.TEXT_HEIGHT(measure_height),
-                         _native.TEXT_HEIGHT(measure_digits) if digits is not None
-                         else _native.TEXT_HEIGHT())
-        _check(_lib.plotcore_set_text_measure_digits(self._handle, *self._measure, None))
+        measure = (_native.TEXT_WIDTH(measure_width), _native.TEXT_HEIGHT(measure_height),
+                   _native.TEXT_HEIGHT(measure_digits) if digits is not None
+                   else _native.TEXT_HEIGHT())
+        _check(_lib.plotcore_set_text_measure_digits(self._handle, *measure, None))
+        # Held by the figure: the C side calls these on every scene, and the
+        # ones before until it has these.
+        self._measure = measure
 
     # --- gestures, in pane pixels with y down ------------------------------------
 

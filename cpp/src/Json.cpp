@@ -8,6 +8,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <unordered_map>
 
 namespace plotcore::json {
 namespace {
@@ -120,6 +121,19 @@ private:
         return true;
     }
 
+    /// The four hexadecimal digits after a \\u.
+    std::optional<unsigned> codeUnit()
+    {
+        const std::string_view digits = text_.substr(at_, 4);
+        unsigned code = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), code, 16);
+        if (digits.size() != 4 || parsed.ptr != digits.data() + 4) {
+            return std::nullopt;
+        }
+        at_ += 4;
+        return code;
+    }
+
     std::optional<std::string> string()
     {
         if (at_ >= text_.size() || text_[at_] != '"') {
@@ -162,18 +176,25 @@ private:
                 out.push_back('\t');
                 break;
             case 'u': {
-                if (at_ + 4 > text_.size()) {
+                std::optional<unsigned> unit = codeUnit();
+                if (!unit.has_value()) {
                     return std::nullopt;
                 }
-                unsigned code = 0;
-                const auto parsed =
-                    std::from_chars(text_.data() + at_, text_.data() + at_ + 4, code, 16);
-                if (parsed.ptr != text_.data() + at_ + 4) {
-                    return std::nullopt;
+                unsigned code = *unit;
+                if (code >= 0xD800 && code < 0xE000) {
+                    // Half of a pair. With its other half it is one character
+                    // past the first 65536, and without it is none: UTF-8 has
+                    // no half of one, and what reads it would refuse all of it.
+                    const std::size_t after = at_;
+                    unit = code < 0xDC00 && literal("\\u") ? codeUnit() : std::nullopt;
+                    if (unit.has_value() && *unit >= 0xDC00 && *unit < 0xE000) {
+                        code = 0x10000 + ((code - 0xD800) << 10) + (*unit - 0xDC00);
+                    }
+                    else {
+                        at_ = after;
+                        code = 0xFFFD;
+                    }
                 }
-                at_ += 4;
-                // UTF-8 for the code unit; a surrogate pair is two of them,
-                // which a saved view's own names never contain.
                 if (code < 0x80) {
                     out.push_back(static_cast<char>(code));
                 }
@@ -181,8 +202,14 @@ private:
                     out.push_back(static_cast<char>(0xC0 | (code >> 6)));
                     out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
                 }
-                else {
+                else if (code < 0x10000) {
                     out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                }
+                else {
+                    out.push_back(static_cast<char>(0xF0 | (code >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
                 }
@@ -195,8 +222,15 @@ private:
         return std::nullopt;
     }
 
-    std::optional<Value> read()
+    /// How deep a document may be nested. A saved view is four levels, and one
+    /// of a hundred thousand brackets would be read off the end of the stack.
+    static constexpr int kDeepest = 64;
+
+    std::optional<Value> read(int depth = 0)
     {
+        if (depth > kDeepest) {
+            return std::nullopt;
+        }
         space();
         if (at_ >= text_.size()) {
             return std::nullopt;
@@ -205,6 +239,9 @@ private:
         if (c == '{') {
             ++at_;
             Value object = Value::object();
+            // Where each key is: asked of the members one by one, a document of
+            // a hundred thousand keys is minutes of asking.
+            std::unordered_map<std::string, std::size_t> places;
             space();
             if (at_ < text_.size() && text_[at_] == '}') {
                 ++at_;
@@ -218,11 +255,17 @@ private:
                     return std::nullopt;
                 }
                 ++at_;
-                std::optional<Value> member = read();
+                std::optional<Value> member = read(depth + 1);
                 if (!member.has_value()) {
                     return std::nullopt;
                 }
-                object.set(std::move(*key), std::move(*member));
+                const auto [place, fresh] = places.try_emplace(*key, object.members.size());
+                if (fresh) {
+                    object.members.push_back(Member{std::move(*key), std::move(*member)});
+                }
+                else {
+                    object.members[place->second].value = std::move(*member);
+                }
                 space();
                 if (at_ < text_.size() && text_[at_] == ',') {
                     ++at_;
@@ -244,7 +287,7 @@ private:
                 return array;
             }
             for (;;) {
-                std::optional<Value> item = read();
+                std::optional<Value> item = read(depth + 1);
                 if (!item.has_value()) {
                     return std::nullopt;
                 }
@@ -279,7 +322,11 @@ private:
         }
         double number = 0.0;
         std::size_t used = 0;
-        if (numbers::parseDouble(text_.substr(at_), number, used) != numbers::Read::Number) {
+        // A number begins as one: "nan" and "inf" are none in JSON, whatever
+        // the reader below makes of them.
+        if (!(c == '-' || (c >= '0' && c <= '9')) ||
+            numbers::parseDouble(text_.substr(at_), number, used) != numbers::Read::Number ||
+            !std::isfinite(number)) {
             return std::nullopt;
         }
         at_ += used;

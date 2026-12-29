@@ -19,6 +19,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 // The frame is PlotFrame.qml's, the gestures PlotSurface.qml's; where this
@@ -176,7 +177,9 @@ constexpr double kInfinity = std::numeric_limits<double>::infinity();
 // width's gutter is.
 int columnsOf(double pixels)
 {
-    const int columns = static_cast<int>(std::max(pixels, 0.0));
+    // Bounded before the cast, which has no answer for a pane wider than an int.
+    const int columns =
+        pixels > 0.0 ? static_cast<int>(std::min(pixels, static_cast<double>(kMaxPoints))) : 0;
     return std::clamp((columns / kColumnQuantum) * kColumnQuantum, kMinPoints / 2, kMaxPoints / 2);
 }
 
@@ -313,6 +316,93 @@ Corner cornerOf(const std::string& name)
     return Corner::TopRight;
 }
 
+// What a figure is laid out in is numbers a host hands over, and one of them
+// that is not finite -- a size worked out of a window not there yet, a font
+// that was not found -- is in every coordinate after it. So each is looked at
+// once, where it comes in, and everything past that can take them for numbers.
+
+/// The widest and the tallest figure, in logical pixels.
+constexpr double kLargestSide = 32768.0;
+/// The most device pixels to a logical one, as a host would ask of a picture.
+constexpr double kLargestRatio = 64.0;
+/// The largest of a style's measurements and of what a host measures its text
+/// to be, and the heaviest stroke and largest marker, in logical pixels.
+constexpr double kLargestLength = 1e4;
+constexpr double kHeaviest = 1e3;
+/// As far as a pointer is from a pane that still takes its gestures.
+constexpr double kFarPointer = 1e6;
+/// Past this many pixels a mark is not on any pane, and its coordinates stop
+/// being ones a host's single precision can hold: Projection.cpp's kFarAway.
+constexpr double kFarMark = 1e7;
+/// As many ticks as a style can ask an axis for, and rules between two.
+constexpr int kMostTicks = 256;
+
+/// `value` between `low` and `high`, or `otherwise` where it is no number.
+double within(double value, double low, double high, double otherwise)
+{
+    return std::isfinite(value) ? std::clamp(value, low, high) : otherwise;
+}
+
+/// `value` as an index: whole, or -1 for one that is none.
+int indexOf(double value)
+{
+    return value >= 0.0 && value <= static_cast<double>(std::numeric_limits<int>::max())
+               ? static_cast<int>(value)
+               : -1;
+}
+
+/// Where the pointer is, held to somewhere a gesture can be worked out from.
+Point pointerAt(double px, double py)
+{
+    return {within(px, -kFarPointer, kFarPointer, 0.0), within(py, -kFarPointer, kFarPointer, 0.0)};
+}
+
+bool isPlace(double px, double py)
+{
+    return std::isfinite(px) && std::isfinite(py);
+}
+
+FigureStyle usable(FigureStyle style, const FigureStyle& before)
+{
+    for (const auto member : {&FigureStyle::tickPixels,
+                              &FigureStyle::tickMinorPixels,
+                              &FigureStyle::titlePixels,
+                              &FigureStyle::axisNamePixels,
+                              &FigureStyle::legendPixels,
+                              &FigureStyle::notePixels,
+                              &FigureStyle::gapXS,
+                              &FigureStyle::gapS,
+                              &FigureStyle::gapM,
+                              &FigureStyle::gapL,
+                              &FigureStyle::s3,
+                              &FigureStyle::s9,
+                              &FigureStyle::labelMargin,
+                              &FigureStyle::accentWidth,
+                              &FigureStyle::ruleWidth,
+                              &FigureStyle::tickLength,
+                              &FigureStyle::exponentRaise,
+                              &FigureStyle::dashLength,
+                              &FigureStyle::dashGap,
+                              &FigureStyle::dotGap,
+                              &FigureStyle::binFill,
+                              &FigureStyle::bandFill,
+                              &FigureStyle::radius,
+                              &FigureStyle::pointerSize,
+                              &FigureStyle::tagWidth,
+                              &FigureStyle::legendSwatch,
+                              &FigureStyle::valueBarWidth,
+                              &FigureStyle::legendWidth,
+                              &FigureStyle::legendHeight,
+                              &FigureStyle::dragDistance}) {
+        style.*member = within(style.*member, -kLargestLength, kLargestLength, before.*member);
+    }
+    style.lineWidth = within(style.lineWidth, 0.0, kHeaviest, before.lineWidth);
+    style.markerSize = within(style.markerSize, 0.0, kHeaviest, before.markerSize);
+    style.tickTarget = std::clamp(style.tickTarget, 1, kMostTicks);
+    style.denseFactor = std::clamp(style.denseFactor, 1, kMostTicks);
+    return style;
+}
+
 /// A triangle strip, as strokeRunInto() emits it, as a list of triangles.
 void trianglesOf(const std::vector<Point>& strip, std::vector<Point>& out)
 {
@@ -437,12 +527,11 @@ void Figure::setLineSettings(int line, const LineSettings& settings)
     }
     ensureLine(line);
     LineSettings clean = settings;
-    if (!(clean.scale > 0.0) || !std::isfinite(clean.scale)) {
-        clean.scale = 1.0;
-    }
-    if (!std::isfinite(clean.shift)) {
-        clean.shift = 0.0;
-    }
+    // As far as the wheel scales a line (scaleLine).
+    clean.scale = clean.scale > 0.0 ? within(clean.scale, 1e-12, 1e12, 1.0) : 1.0;
+    clean.width = within(clean.width, 0.0, kHeaviest, 0.0);
+    clean.markerSize = within(clean.markerSize, 0.0, kHeaviest, 0.0);
+    clean.shift = within(clean.shift, -kFarthest, kFarthest, 0.0);
     for (std::size_t i = 0; i < clean.valueColours.size(); ++i) {
         const double value = clean.valueColours[i].value;
         if (!std::isfinite(value) || (i > 0 && !(value > clean.valueColours[i - 1].value))) {
@@ -450,9 +539,7 @@ void Figure::setLineSettings(int line, const LineSettings& settings)
             break;
         }
     }
-    if (!(clean.casingWidth > 0.0) || !std::isfinite(clean.casingWidth)) {
-        clean.casingWidth = 0.0;
-    }
+    clean.casingWidth = within(clean.casingWidth, 0.0, kHeaviest, 0.0);
     lines_[static_cast<std::size_t>(line)] = clean;
 }
 
@@ -469,6 +556,14 @@ void Figure::setSettings(const FigureSettings& settings)
     if (!usableBase(next.colourLogBase)) {
         next.colourLogBase = settings_.colourLogBase;
     }
+    for (const auto member : {&FigureSettings::gridStepX, &FigureSettings::gridStepY,
+                              &FigureSettings::colourLow, &FigureSettings::colourHigh}) {
+        if (!std::isfinite(next.*member)) {
+            next.*member = settings_.*member;
+        }
+    }
+    next.colours.from = within(next.colours.from, 0.0, 1.0, settings_.colours.from);
+    next.colours.to = within(next.colours.to, 0.0, 1.0, settings_.colours.to);
     const bool reset = next.xLog != settings_.xLog || next.yLog != settings_.yLog ||
                        next.flipped != settings_.flipped ||
                        (next.xLog && next.xLogBase != settings_.xLogBase) ||
@@ -482,7 +577,7 @@ void Figure::setSettings(const FigureSettings& settings)
 void Figure::setStyle(const FigureStyle& style)
 {
     touched();
-    style_ = style;
+    style_ = usable(style, style_);
     if (approximate_) {
         // A measure that needs no font is the style's own, so it follows it.
         measure_ = style_.approximateMeasure();
@@ -492,16 +587,37 @@ void Figure::setStyle(const FigureStyle& style)
 void Figure::setMeasure(TextMeasure measure)
 {
     touched();
-    approximate_ = !(measure.width && measure.height);
-    measure_ = approximate_ ? style_.approximateMeasure() : std::move(measure);
+    // Made whole before the one in force is let go: a host drops what a measure
+    // refused calls into, and keeps what the old one does.
+    if (!(measure.width && measure.height)) {
+        measure_ = style_.approximateMeasure();
+        approximate_ = true;
+        return;
+    }
+    // A text a host has no size for has none, rather than one that is no number.
+    const auto size = [](double value) { return within(value, 0.0, kLargestLength, 0.0); };
+    TextMeasure held;
+    held.width = [size, width = std::move(measure.width)](const std::string& text, TextRole role) {
+        return size(width(text, role));
+    };
+    held.height = [size, height = std::move(measure.height)](TextRole role) {
+        return size(height(role));
+    };
+    if (measure.digits) {
+        held.digits = [size, digits = std::move(measure.digits)](TextRole role) {
+            return size(digits(role));
+        };
+    }
+    measure_ = std::move(held);
+    approximate_ = false;
 }
 
 void Figure::setSize(double width, double height, double pixelRatio)
 {
     // A host hands the size over every frame; only a new one is a change.
-    const double w = std::max(width, 1.0);
-    const double h = std::max(height, 1.0);
-    const double r = pixelRatio > 0.0 ? pixelRatio : 1.0;
+    const double w = within(width, 1.0, kLargestSide, 1.0);
+    const double h = within(height, 1.0, kLargestSide, 1.0);
+    const double r = pixelRatio > 0.0 ? within(pixelRatio, 1e-2, kLargestRatio, 1.0) : 1.0;
     if (w != width_ || h != height_ || r != pixelRatio_) {
         touched();
     }
@@ -838,12 +954,11 @@ void Figure::refresh()
         xMin = 0.0;
         xMax = 1.0;
     }
-    if (xMax == xMin) {
-        // One x has no span to be an axis over; the unit either side of it is
-        // the honest window, as `padded` gives a flat line one.
-        xMin -= 0.5;
-        xMax += 0.5;
-    }
+    // One x has no span to be an axis over; the unit either side of it is the
+    // honest window, as `padded` gives a flat line one.
+    const Span wholeX = heldSpan(xMin, xMax, 0.5);
+    xMin = wholeX.low;
+    xMax = wholeX.high;
 
     const auto spanOfX = [this] {
         const CameraAxis& x = camera_.x;
@@ -921,15 +1036,15 @@ Span Figure::xWindowOf(int position) const
         low = 0.0;
         high = 1.0;
     }
-    if (high == low) {
-        low -= 0.5;
-        high += 0.5;
-    }
-    const Span whole = xBounds(low, high, line.xPositive, log, base);
+    const Span held = heldSpan(low, high, 0.5);
+    const Span whole = xBounds(held.low, held.high, line.xPositive, log, base);
     const double from = axisPosition(whole.low, log, base);
     const double span = axisPosition(whole.high, log, base) - from;
-    return Span{axisValue(from + fractionOfWhole(camera_.x, camera_.viewMinX()) * span, log, base),
-                axisValue(from + fractionOfWhole(camera_.x, camera_.viewMaxX()) * span, log, base)};
+    const Span window{
+        axisValue(from + fractionOfWhole(camera_.x, camera_.viewMinX()) * span, log, base),
+        axisValue(from + fractionOfWhole(camera_.x, camera_.viewMaxX()) * span, log, base)};
+    // As CameraAxis::window has it: a share too small for the doubles there.
+    return window.high > window.low && std::isfinite(window.high - window.low) ? window : whole;
 }
 
 void Figure::tellView()
@@ -1032,6 +1147,12 @@ Figure::LineWindow Figure::windowOf(int position, bool always) const
     window.axis = own.ownAxis || settings_.stacked;
     window.low = axisValue(homeLow + bottom * homeSpan, log, base);
     window.high = axisValue(homeLow + top * homeSpan, log, base);
+    if (!(window.high > window.low) || !std::isfinite(window.high - window.low)) {
+        // Shifted or scaled to where the doubles have no window left: where it
+        // would be drawn unmoved.
+        window.low = low;
+        window.high = high;
+    }
     return window;
 }
 
@@ -1443,9 +1564,12 @@ Scene Figure::scene(const SceneRequest& request)
     };
     Held held{*this, width_, height_, pixelRatio_, settings_.paper, camera_.area};
     if (request.picture) {
-        width_ = request.width > 0.0 ? request.width : width_;
-        height_ = request.height > 0.0 ? request.height : height_;
-        pixelRatio_ = request.pixelRatio > 0.0 ? request.pixelRatio : pixelRatio_;
+        width_ = request.width > 0.0 ? within(request.width, 0.0, kLargestSide, width_) : width_;
+        height_ =
+            request.height > 0.0 ? within(request.height, 0.0, kLargestSide, height_) : height_;
+        pixelRatio_ = request.pixelRatio > 0.0
+                          ? within(request.pixelRatio, 1e-2, kLargestRatio, pixelRatio_)
+                          : pixelRatio_;
     }
     settings_.paper = settings_.paper || request.paper;
     Scene composed = compose(request);
@@ -2073,7 +2197,7 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
     if (chosen != nullptr && chosen->count > 0 &&
         settings_.selectionStyle == SelectionStyle::Mark) {
         const double half = marker.reach() + 3.5;
-        std::vector<std::pair<long long, long long>> taken;
+        std::set<std::pair<long long, long long>> taken;
         for (std::size_t k = 0; k < slots.size(); ++k) {
             if (!chosen->has(slots[k])) {
                 continue;
@@ -2082,10 +2206,9 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
             const std::pair<long long, long long> cell{
                 static_cast<long long>(std::floor(c.x() / (2.0 * half))),
                 static_cast<long long>(std::floor(c.y() / (2.0 * half)))};
-            if (std::find(taken.begin(), taken.end(), cell) != taken.end()) {
+            if (!taken.insert(cell).second) {
                 continue;
             }
-            taken.push_back(cell);
             selectionMarks_.push_back({c, half});
             if (static_cast<int>(selectionMarks_.size()) >= kMaxMarkers) {
                 break;
@@ -2120,7 +2243,8 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
     // An image of as much of the pane as the dots reach, its corners on device
     // pixels, the dots painted into it in the order they are drawn.
     const PaneRect& a = lay.area;
-    const double dot = marker.reach() + 1.0 / ratio;
+    const double fine = imageRatio(a, ratio);
+    const double dot = marker.reach() + 1.0 / fine;
     double left = a.x + a.width;
     double top = a.y + a.height;
     double right = a.x;
@@ -2131,26 +2255,26 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
         top = std::min(top, c.y() - dot);
         bottom = std::max(bottom, c.y() + dot);
     }
-    const double x0 = std::floor(std::max(left, a.x) * ratio);
-    const double x1 = std::ceil(std::min(right, a.x + a.width) * ratio);
-    const double y0 = std::floor(std::max(top, a.y) * ratio);
-    const double y1 = std::ceil(std::min(bottom, a.y + a.height) * ratio);
+    const double x0 = std::floor(std::max(left, a.x) * fine);
+    const double x1 = std::ceil(std::min(right, a.x + a.width) * fine);
+    const double y0 = std::floor(std::max(top, a.y) * fine);
+    const double y1 = std::ceil(std::min(bottom, a.y + a.height) * fine);
     if (!(x1 > x0) || !(y1 > y0)) {
         return;
     }
     PaneImage picture;
     picture.width = static_cast<int>(x1 - x0);
     picture.height = static_cast<int>(y1 - y0);
-    picture.at = PaneRect{x0 / ratio, y0 / ratio, (x1 - x0) / ratio, (y1 - y0) / ratio};
+    picture.at = PaneRect{x0 / fine, y0 / fine, (x1 - x0) / fine, (y1 - y0) / fine};
     for (Point& c : centres) {
-        c = Point(c.x() * ratio - x0, c.y() * ratio - y0);
+        c = Point(c.x() * fine - x0, c.y() * fine - y0);
     }
     if (colours.empty()) {
         colours.push_back(ink);
     }
     Marker device = marker;
-    device.radius *= ratio;
-    device.edge *= ratio;
+    device.radius *= fine;
+    device.edge *= fine;
     paintMarkers(centres, colours, device, picture.width, picture.height, picture.rgba);
     out.image = std::move(picture);
 }
@@ -3300,11 +3424,16 @@ Scene Figure::compose(const SceneRequest& request)
         constexpr double kCell = 32.0;
         std::vector<PaneRect> placed;
         std::map<std::pair<long long, long long>, std::vector<std::size_t>> cells;
+        // Of a label as wide as it likes, what the figure shows of it: two that
+        // overlap past its edge are no more in each other's way than one is.
         const auto cellsOf = [&](const PaneRect& box, auto&& each) {
-            for (auto cy = static_cast<long long>(std::floor(box.y / kCell));
-                 cy <= static_cast<long long>(std::floor((box.y + box.height) / kCell)); ++cy) {
-                for (auto cx = static_cast<long long>(std::floor(box.x / kCell));
-                     cx <= static_cast<long long>(std::floor((box.x + box.width) / kCell)); ++cx) {
+            const auto cellOf = [&](double at, double most) {
+                return static_cast<long long>(std::floor(std::clamp(at, 0.0, most) / kCell));
+            };
+            for (auto cy = cellOf(box.y, height_); cy <= cellOf(box.y + box.height, height_);
+                 ++cy) {
+                for (auto cx = cellOf(box.x, width_); cx <= cellOf(box.x + box.width, width_);
+                     ++cx) {
                     if (each(std::pair{cx, cy})) {
                         return true;
                     }
@@ -3782,7 +3911,13 @@ Scene Figure::compose(const SceneRequest& request)
                           a.height - (flipped ? along : up) * a.height};
         }
     }
+    if (taken.has_value() && (std::isnan(taken->px) || std::isnan(taken->py))) {
+        // Pinned to what has no place here: no number, or none on this scale.
+        taken.reset();
+    }
     if (taken.has_value()) {
+        taken->px = std::clamp(taken->px, -kFarMark, kFarMark);
+        taken->py = std::clamp(taken->py, -kFarMark, kFarMark);
         Reading& reading = scene.reading;
         reading.valid = true;
         reading.line = drawn_[static_cast<std::size_t>(taken->position)].line;
@@ -3858,8 +3993,9 @@ Scene Figure::compose(const SceneRequest& request)
                                                     : kInfinity;
         const std::size_t total = scene.legend.size();
         const std::size_t fit = std::isfinite(tallest)
-                                    ? static_cast<std::size_t>(
-                                          std::max(0.0, std::floor((tallest - s.gapS * 2.0) / row)))
+                                    ? static_cast<std::size_t>(std::clamp(
+                                          std::floor((tallest - s.gapS * 2.0) / std::max(row, 1.0)),
+                                          0.0, static_cast<double>(total) + 1.0))
                                     : total + 1;
         std::size_t named =
             s.legendRows > 0 ? std::min(total, static_cast<std::size_t>(s.legendRows)) : total;
@@ -3986,7 +4122,8 @@ Scene Figure::compose(const SceneRequest& request)
                 const double gap = dotted ? s.dotGap : s.dashGap;
                 const int pieces =
                     !dashed ? 1
-                            : std::max(2, static_cast<int>((s.legendSwatch + gap) / (on + gap)));
+                            : static_cast<int>(std::clamp(
+                                  (s.legendSwatch + gap) / std::max(on + gap, 1e-3), 2.0, 256.0));
                 const double length =
                     (s.legendSwatch - gap * static_cast<double>(pieces - 1)) / pieces;
                 for (int piece = own.valueColours.empty() ? 0 : pieces; piece < pieces; ++piece) {
@@ -4113,7 +4250,7 @@ Scene Figure::compose(const SceneRequest& request)
         if (sample) {
             const Point at = placeOn(k, pane, sample->x(), sample->y());
             const Point centre(at.x() + a.x, at.y() + a.y);
-            if (std::isfinite(centre.x()) && std::isfinite(centre.y())) {
+            if (std::abs(centre.x()) <= kFarMark && std::abs(centre.y()) <= kFarMark) {
                 const bool points = drawn_[static_cast<std::size_t>(k)].kind == LineKind::Points;
                 Mark ring;
                 ring.kind = Mark::Kind::Circle;
@@ -4642,6 +4779,9 @@ std::optional<Point> Figure::pixelAt(double x, double y, int line)
 
 std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool pointsOnly)
 {
+    if (!isPlace(px, py)) {
+        return std::nullopt;
+    }
     refresh();
     const Layout lay = layout();
     camera_.area = lay.area;
@@ -4750,7 +4890,7 @@ void Figure::scaleLine(int line, double py, double factor)
         return;
     }
     held.scale = std::clamp(baseSpan / homeSpan, 1e-12, 1e12);
-    held.shift = homeLow + homeSpan / 2.0 - centre;
+    held.shift = within(homeLow + homeSpan / 2.0 - centre, -kFarthest, kFarthest, 0.0);
 }
 
 void Figure::shiftLine(int line, double pixels)
@@ -4772,11 +4912,19 @@ void Figure::shiftLine(int line, double pixels)
     LineSettings& held = lines_[static_cast<std::size_t>(line)];
     // Down the pane moves the line down, which is its window moving up; across
     // a flipped one, right moves it right.
-    held.shift += (settings_.flipped ? -pixels : pixels) / extent * span;
+    held.shift = within(held.shift + (settings_.flipped ? -pixels : pixels) / extent * span,
+                        -kFarthest, kFarthest, 0.0);
 }
+
+// A pointer that is nowhere -- a toolkit's before it has found one -- makes no
+// gesture: a pan by it would leave the view nowhere for good. Only letting go
+// is still that, or the drag would go on without a button.
 
 void Figure::wheel(double px, double py, double angleDelta, Modifiers modifiers)
 {
+    if (!isPlace(px, py) || !std::isfinite(angleDelta)) {
+        return;
+    }
     touched();
     refresh();
     const Layout lay = layout();
@@ -4840,11 +4988,14 @@ bool Figure::takesWheel(Modifiers modifiers) const
 
 void Figure::press(double px, double py, Button button, Modifiers modifiers)
 {
+    if (!isPlace(px, py)) {
+        return;
+    }
     touched();
     refresh();
     camera_.area = layout().area;
-    pressed_ = last_ = Point(px, py);
-    pointer_ = Point(px, py);
+    pressed_ = last_ = pointerAt(px, py);
+    pointer_ = pressed_;
     moved_ = false;
     banding_ = false;
     selecting_ = false;
@@ -4890,7 +5041,12 @@ void Figure::press(double px, double py, Button button, Modifiers modifiers)
 
 void Figure::move(double px, double py, Modifiers modifiers)
 {
-    const Point at(px, py);
+    if (!isPlace(px, py)) {
+        return;
+    }
+    const Point at = pointerAt(px, py);
+    px = at.x();
+    py = at.y();
     if (drag_ != Drag::None) {
         touched();
     }
@@ -4930,7 +5086,9 @@ void Figure::move(double px, double py, Modifiers modifiers)
 void Figure::release(double px, double py, Button button, Modifiers modifiers)
 {
     touched();
-    last_ = Point(px, py);
+    last_ = isPlace(px, py) ? pointerAt(px, py) : last_;
+    px = last_.x();
+    py = last_.y();
     if (drag_ == Drag::Band && button == bandWith_ && selecting_) {
         drag_ = Drag::None;
         const bool drawn = banding_;
@@ -4995,6 +5153,9 @@ void Figure::release(double px, double py, Button button, Modifiers modifiers)
 
 void Figure::doubleClick(double px, double py, Button button)
 {
+    if (!isPlace(px, py)) {
+        return;
+    }
     touched();
     // On a point, under DoubleClick::Empty, it is the host's -- "open this" --
     // and both its clicks stand: the view stays, and so does what the first
@@ -5024,10 +5185,14 @@ void Figure::doubleClick(double px, double py, Button button)
 
 void Figure::hover(double px, double py)
 {
-    if (pointer_ != Point(px, py)) {
+    if (!isPlace(px, py)) {
+        return;
+    }
+    const Point at = pointerAt(px, py);
+    if (pointer_ != at) {
         ++pointerVersion_;
     }
-    pointer_ = Point(px, py);
+    pointer_ = at;
 }
 
 void Figure::leave()
@@ -5310,7 +5475,7 @@ bool Figure::restore(const std::string& text)
                                   chosen(next.colours.rangeTo, dark.rangeTo, light.rangeTo);
         }
     }
-    next.highlighted = static_cast<int>(root.numberOr("highlighted", next.highlighted));
+    next.highlighted = indexOf(root.numberOr("highlighted", next.highlighted));
     next.bundle = root.boolOr("bundle", next.bundle);
     next.dark = root.boolOr("dark", next.dark);
     next.paper = root.boolOr("paper", next.paper);
@@ -5387,9 +5552,10 @@ bool Figure::restore(const std::string& text)
         const auto zoomOf = [least](double zoom) {
             return zoom >= least && zoom > 0.0 && std::isfinite(zoom) ? zoom : 1.0;
         };
-        camera_.x.view = {zoomOf(view->numberOr("zoomX", 1.0)), view->numberOr("panX", 0.0)};
+        const auto panOf = [](double pan) { return std::isfinite(pan) ? pan : 0.0; };
+        camera_.x.view = {zoomOf(view->numberOr("zoomX", 1.0)), panOf(view->numberOr("panX", 0.0))};
         commonX_.reset();
-        camera_.y.view = {zoomOf(view->numberOr("zoomY", 1.0)), view->numberOr("panY", 0.0)};
+        camera_.y.view = {zoomOf(view->numberOr("zoomY", 1.0)), panOf(view->numberOr("panY", 0.0))};
     }
     return true;
 }
@@ -5409,7 +5575,7 @@ Rgba shadeAt(std::span<const Shade> shades, double at)
     }
     const Shade& a = *std::prev(after);
     const Shade& b = *after;
-    const double part = (at - a.at) / (b.at - a.at);
+    const double part = within((at - a.at) / (b.at - a.at), 0.0, 1.0, 0.0);
     const auto mixed = [part](double x, double y) { return x + (y - x) * part; };
     return Rgba::of(mixed(a.colour.red, b.colour.red), mixed(a.colour.green, b.colour.green),
                     mixed(a.colour.blue, b.colour.blue), mixed(a.colour.alpha, b.colour.alpha));

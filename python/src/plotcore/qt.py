@@ -16,6 +16,7 @@ or -- when it is dense -- an image plotcore painted, which this blits.
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
 from typing import Dict, Optional
 
@@ -40,7 +41,7 @@ try:
 except ImportError as error:  # pragma: no cover -- said once, plainly
     raise ImportError("plotcore.qt needs PyQt6: pip install plotcore[qt]") from error
 
-from .figure import Button, Figure, Modifiers
+from .figure import Button, Error, Figure, Modifiers
 from .scene import (
     FORM_AREAS,
     FORM_BARS,
@@ -167,6 +168,21 @@ def _polygon(points: np.ndarray) -> QPolygonF:
 _MODIFIER_KEYS = (Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt)
 
 
+def _spared(handler):
+    """An event handler out of which plotcore's refusals do not come: PyQt ends
+    the process for an exception that leaves one. A figure that was closed, or
+    has no memory left, leaves the widget showing what it showed."""
+
+    @functools.wraps(handler)
+    def spared(self, event):
+        try:
+            handler(self, event)
+        except Error:
+            pass
+
+    return spared
+
+
 class PlotWidget(QWidget):
     """A QWidget over a plotcore Figure. `changed` is emitted after anything
     the reader did moved the view, a line or the reading, and
@@ -180,6 +196,7 @@ class PlotWidget(QWidget):
         self.figure = figure if figure is not None else Figure()
         self.last_scene: Optional[Scene] = None
         self._fonts: Dict[TextRole, QFont] = {}
+        self._sizes: Dict[TextRole, float] = {}
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
@@ -214,7 +231,11 @@ class PlotWidget(QWidget):
             TextRole.LEGEND: "legendPixels",
             TextRole.NOTE: "notePixels",
         }
-        font.setPixelSize(max(1, round(self.figure.style[sizes[role]])))
+        try:
+            self._sizes[role] = self.figure.style[sizes[role]]
+        except Error:
+            pass  # closed: the size its last frame was written in
+        font.setPixelSize(max(1, round(self._sizes.get(role, 10.0))))
         if role == TextRole.TITLE:
             font.setWeight(QFont.Weight.DemiBold)
         return font
@@ -243,12 +264,21 @@ class PlotWidget(QWidget):
 
     # --- painting ---------------------------------------------------------------
 
+    @_spared
     def paintEvent(self, _event) -> None:  # noqa: N802
         ratio = self.devicePixelRatioF()
-        self.figure.set_size(self.width(), self.height(), ratio)
-        # Runs only: this host strokes polylines, and asking for the triangles
-        # and the values as well built them and copied them out on every move.
-        scene = self.figure.scene(forms=_PAINTED)
+        try:
+            self.figure.set_size(self.width(), self.height(), ratio)
+            # Runs only: this host strokes polylines, and asking for the
+            # triangles and the values as well built them and copied them out on
+            # every move.
+            scene = self.figure.scene(forms=_PAINTED)
+        except Error:
+            # No figure to ask, or no memory for its answer: what was painted
+            # last is painted again.
+            scene = self.last_scene
+            if scene is None:
+                return
         self.last_scene = scene
         painter = QPainter(self)
         try:
@@ -537,16 +567,19 @@ class PlotWidget(QWidget):
                          _modifiers(QApplication.queryKeyboardModifiers()))
         self.update()
 
+    @_spared
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if not event.isAutoRepeat() and event.key() in _MODIFIER_KEYS:
             self._follow_modifiers()
         super().keyPressEvent(event)
 
+    @_spared
     def keyReleaseEvent(self, event) -> None:  # noqa: N802
         if not event.isAutoRepeat() and event.key() in _MODIFIER_KEYS:
             self._follow_modifiers()
         super().keyReleaseEvent(event)
 
+    @_spared
     def wheelEvent(self, event) -> None:  # noqa: N802
         at = event.position()
         delta = event.angleDelta()
@@ -564,6 +597,7 @@ class PlotWidget(QWidget):
         self.update()
         self.changed.emit()
 
+    @_spared
     def mousePressEvent(self, event) -> None:  # noqa: N802
         button = _button(event.button())
         if button is None:
@@ -575,6 +609,7 @@ class PlotWidget(QWidget):
         event.accept()
         self.update()
 
+    @_spared
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         at = event.position()
         self.figure.move(at.x(), at.y(), _held(event))
@@ -583,6 +618,7 @@ class PlotWidget(QWidget):
         if event.buttons() != Qt.MouseButton.NoButton:
             self.changed.emit()
 
+    @_spared
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         button = _button(event.button())
         if button is None:
@@ -601,6 +637,7 @@ class PlotWidget(QWidget):
             self._selection = version
             self.selection_changed.emit()
 
+    @_spared
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         button = _button(event.button())
         if button is None:
@@ -613,6 +650,7 @@ class PlotWidget(QWidget):
         self.changed.emit()
         self._announce_selection()
 
+    @_spared
     def leaveEvent(self, event) -> None:  # noqa: N802
         self.figure.leave()
         self.update()

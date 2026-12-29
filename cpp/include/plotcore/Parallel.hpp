@@ -27,6 +27,10 @@ namespace plotcore {
 /// The pieces must not depend on one another's order; they are taken as the
 /// threads come free. The caller runs pieces as well rather than only waiting,
 /// so a single piece never leaves the calling thread at all.
+///
+/// A piece may throw, on whichever thread: the first exception is thrown from
+/// here, once no thread is at a piece any more, and pieces not begun before it
+/// may not be run.
 void parallelFor(long long pieces, const std::function<void(long long)>& piece);
 
 } // namespace plotcore

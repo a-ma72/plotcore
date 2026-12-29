@@ -197,3 +197,20 @@ def test_a_line_coloured_by_its_values_is_painted_so(qapp):
         ink = image.pixelColor(int(area.x + (part - x0) / (x1 - x0) * area.width), int(at))
         assert ink.redF() == pytest.approx(part, abs=0.06)
         assert ink.blueF() == pytest.approx(1.0 - part, abs=0.06)
+
+
+def test_a_widget_whose_figure_was_closed_shows_what_it_showed(qapp):
+    # PyQt ends the process for an exception that leaves an event handler.
+    widget = PlotWidget()
+    widget.figure.add_line(np.arange(100.0), "ramp")
+    widget.resize(400, 300)
+    before = widget.grab().toImage()
+    widget.figure.close()
+    assert widget.grab().toImage() == before
+    at = QPointF(200, 150)
+    for kind, button in ((QMouseEvent.Type.MouseMove, Qt.MouseButton.NoButton),
+                         (QMouseEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+                         (QMouseEvent.Type.MouseButtonRelease, Qt.MouseButton.LeftButton),
+                         (QMouseEvent.Type.MouseButtonDblClick, Qt.MouseButton.LeftButton)):
+        QApplication.sendEvent(widget, QMouseEvent(kind, at, at, button, button,
+                                                   Qt.KeyboardModifier.NoModifier))

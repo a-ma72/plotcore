@@ -31,7 +31,11 @@
  * as dots. It is numbered with the lines and set by the same names, and a scene
  * hands it over as markers or, when it is dense, as an image of the pane.
  *
- * A figure is not thread-safe: one thread at a time, as with any widget. */
+ * A figure is not thread-safe: one thread at a time, as with any widget. Nor is
+ * it re-entered: while it calls the host -- a reader, a text measure -- the host
+ * may ask it anything that only looks and change nothing. A call that would
+ * change it, and a scene is one, is PLOTCORE_ERROR_STATE, and
+ * plotcore_figure_free leaves the figure alone, to be called again afterwards. */
 
 #include <stddef.h>
 #include <stdint.h>

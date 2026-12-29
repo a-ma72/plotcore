@@ -908,3 +908,66 @@ def test_a_point_has_a_tag_and_is_found_under_the_pointer():
     found, part = figure.reference_at(x, y)
     assert (found.id, part) == (peak.id, "mark")
     assert figure.reference_at(-9, -9) is None
+
+
+def test_a_reader_may_ask_its_figure_and_not_change_it():
+    # It closed the figure that was reading it, and took the interpreter along.
+    values = np.sin(np.arange(400_000) * 0.01)
+    figure = figure_of()
+    figure.budget_bytes = 200_000
+    line = figure.add_line(values, "waves")
+    assert figure.line(line).base_bucket > 1
+    asked = []
+
+    def reader(first, count):
+        asked.append(figure.line(line).length)
+        for change in (figure.clear, figure.scene, lambda: figure.remove_line(line)):
+            with pytest.raises(plotcore.Error) as refused:
+                change()
+            assert refused.value.status in (3, 4)
+        return values[first:first + count]
+
+    figure.set_line_reader(line, reader)
+    figure.set_view(1000, 1200, -1, 1)
+    scene = figure.scene()
+    assert asked and set(asked) == {400_000}
+    assert len(scene.lines) == 1 and len(figure) == 1
+
+    figure.set_line_reader(line, lambda first, count: figure.close())
+    figure.set_view(2000, 2200, -1, 1)
+    figure.scene()
+    with pytest.raises(plotcore.Error):
+        figure.scene()
+
+
+@pytest.mark.parametrize("index", [2**32, -(2**32), 2**64])
+def test_a_line_past_every_line_is_not_line_0(index):
+    figure = figure_of([1.0, 2.0])
+    with pytest.raises(Exception, match="no number|no line"):
+        figure.set_line_time(index, [5.0, 6.0])
+    assert not figure.line(0).has_time
+
+
+def test_a_name_that_is_no_text_names_a_line():
+    # As os.fsdecode gives the name of a file that is not UTF-8.
+    figure = figure_of()
+    figure.add_line([1.0, 2.0], b"run\xff.mf4".decode("utf-8", "surrogateescape"))
+    assert figure.line(0).name == "run?.mf4"
+    view = figure.state().replace('"title":""', '"title":"a\\ud800b"')
+    figure.restore(view)
+    assert figure.settings["title"] == "a\ufffdb"
+    assert figure.scene().width == 800 and "a\\ud800b" not in figure.state()
+
+
+def test_a_measure_that_is_refused_leaves_the_one_before():
+    figure = figure_of([1.0, 2.0])
+    figure.set_text_measure(lambda text, role: 6.0 * len(text), lambda role: 12.0)
+    held = figure._measure
+    handle, figure._handle = figure._handle, None
+    with pytest.raises(plotcore.Error):
+        figure.set_text_measure(lambda text, role: 9.0, lambda role: 9.0)
+    with pytest.raises(plotcore.Error):
+        figure.set_text_measure(None)
+    figure._handle = handle
+    assert figure._measure is held, "the C side still calls these"
+    figure.scene()

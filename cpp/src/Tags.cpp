@@ -27,6 +27,14 @@ constexpr double kLanes = 1.0 / 3.0;
 // How far a point's tag may stand from it, nearest first.
 constexpr std::array<double, 4> kSteps{8.0, 22.0, 40.0, 64.0};
 
+// The least from one place a tag is tried at to the next, which a host that
+// measures its text at nothing would otherwise never get past.
+constexpr double kLeastStep = 1.0;
+
+// As many cells as a pane has either way: one wider than that many times kCell
+// has larger ones, and is not read with a magnifying glass.
+constexpr double kMostCells = 4096.0;
+
 // The narrowest note worth writing after its label.
 constexpr double kNote = 32.0;
 
@@ -71,9 +79,10 @@ std::vector<PaneRect> places(const Tag& tag, const PaneRect& a, double w, double
     case Tag::Place::Top: {
         // Off the start of a stretch, or of a rule to its right; off the end,
         // which is to the left of a rule. Then a lane down.
-        const int lanes = std::max(1, static_cast<int>(a.height * kLanes / (h + gap)));
+        const double step = std::max(h + gap, kLeastStep);
+        const int lanes = std::max(1, static_cast<int>(std::min(a.height * kLanes / step, 1e4)));
         for (int lane = 0; lane < lanes; ++lane) {
-            const double y = a.y + gap + lane * (h + gap);
+            const double y = a.y + gap + lane * step;
             out.push_back({of.x, y, w, h});
             out.push_back({right - w, y, w, h});
         }
@@ -84,7 +93,8 @@ std::vector<PaneRect> places(const Tag& tag, const PaneRect& a, double w, double
         const bool rule = of.height <= 0.0;
         const double first = rule ? of.y - h : of.y;
         const double second = rule ? of.y : bottom - h;
-        for (double x = a.x + a.width - gap - w; x >= a.x + a.width / 3.0; x -= w + gap) {
+        const double step = std::max(w + gap, kLeastStep);
+        for (double x = a.x + a.width - gap - w; x >= a.x + a.width / 3.0; x -= step) {
             out.push_back({x, first, w, h});
             out.push_back({x, second, w, h});
         }
@@ -216,22 +226,23 @@ void draw(const Tag& tag, const Set& set, const PaneRect& box, const TagStyle& s
 } // namespace
 
 TagCells::TagCells(const PaneRect& area)
-    : area_(area), across_(std::max(1, static_cast<int>(std::ceil(area.width / kCell)))),
-      down_(std::max(1, static_cast<int>(std::ceil(area.height / kCell)))),
+    : area_(area), cellX_(std::max(kCell, area.width / kMostCells)),
+      cellY_(std::max(kCell, area.height / kMostCells)),
+      across_(std::max(1, static_cast<int>(std::ceil(area.width / cellX_)))),
+      down_(std::max(1, static_cast<int>(std::ceil(area.height / cellY_)))),
       cells_(static_cast<std::size_t>(across_) * static_cast<std::size_t>(down_), 0)
 {}
 
 TagCells::Range TagCells::range(const PaneRect& box) const
 {
-    const auto cell = [](double at, int most) {
-        return static_cast<int>(
-            std::clamp(std::floor(at / kCell), -1.0, static_cast<double>(most)));
+    const auto cell = [](double at, double size, int most) {
+        return static_cast<int>(std::clamp(std::floor(at / size), -1.0, static_cast<double>(most)));
     };
     Range out;
-    out.left = std::max(0, cell(box.x - area_.x, across_));
-    out.top = std::max(0, cell(box.y - area_.y, down_));
-    out.right = std::min(across_ - 1, cell(box.x + box.width - area_.x, across_));
-    out.bottom = std::min(down_ - 1, cell(box.y + box.height - area_.y, down_));
+    out.left = std::max(0, cell(box.x - area_.x, cellX_, across_));
+    out.top = std::max(0, cell(box.y - area_.y, cellY_, down_));
+    out.right = std::min(across_ - 1, cell(box.x + box.width - area_.x, cellX_, across_));
+    out.bottom = std::min(down_ - 1, cell(box.y + box.height - area_.y, cellY_, down_));
     return out;
 }
 
@@ -255,11 +266,12 @@ void TagCells::line(Point from, Point to)
     // A stroke reaches past the pane by a little at the most, so its steps
     // are few; one that does not is not worth following.
     const double length = std::max(std::abs(to.x() - from.x()), std::abs(to.y() - from.y()));
-    const int steps = std::min(4096, static_cast<int>(std::ceil(length / kCell)));
+    const int steps =
+        static_cast<int>(std::min(4096.0, std::ceil(length / std::min(cellX_, cellY_))));
     for (int i = 0; i <= steps; ++i) {
         const double t = steps == 0 ? 0.0 : static_cast<double>(i) / steps;
-        const double x = (from.x() + (to.x() - from.x()) * t - area_.x) / kCell;
-        const double y = (from.y() + (to.y() - from.y()) * t - area_.y) / kCell;
+        const double x = (from.x() + (to.x() - from.x()) * t - area_.x) / cellX_;
+        const double y = (from.y() + (to.y() - from.y()) * t - area_.y) / cellY_;
         if (x >= 0.0 && y >= 0.0 && x < across_ && y < down_) {
             cells_[static_cast<std::size_t>(y) * static_cast<std::size_t>(across_) +
                    static_cast<std::size_t>(x)] |= static_cast<unsigned char>(Taken::Line);

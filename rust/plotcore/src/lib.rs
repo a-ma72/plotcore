@@ -1031,7 +1031,7 @@ unsafe fn copy_scene(scene: *const sys::plotcore_scene) -> Scene {
 // --- callbacks ------------------------------------------------------------------------
 
 /// Reads `out.len()` elements of a line from element `first`; false when it
-/// cannot.
+/// cannot. A panic in one is a read that failed, and goes no further.
 pub type Reader = Box<dyn FnMut(i64, &mut [f64]) -> bool + Send>;
 
 unsafe extern "C" fn call_reader(
@@ -1055,7 +1055,9 @@ unsafe extern "C" fn call_reader(
 unsafe extern "C" fn release_reader(context: *mut c_void) {
     if !context.is_null() {
         // SAFETY: the Box set_line_reader leaked, let go exactly once by the C side.
-        drop(unsafe { Box::from_raw(context.cast::<Reader>()) });
+        let reader = unsafe { Box::from_raw(context.cast::<Reader>()) };
+        // What a reader holds is the host's, and may panic as it goes.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(reader)));
     }
 }
 
@@ -2270,12 +2272,13 @@ impl Figure {
     pub fn set_text_measure(&mut self, measure: Option<(WidthFn, HeightFn)>) -> Result<()> {
         let Some((width, height)) = measure else {
             // SAFETY: a null measure goes back to the approximation; the old
-            // one is dropped only once the library has stopped holding it.
-            let status = unsafe {
+            // one is dropped only once the library has stopped holding it,
+            // which it has not where it refused.
+            check(unsafe {
                 sys::plotcore_set_text_measure(self.raw(), None, None, std::ptr::null_mut())
-            };
+            })?;
             self.measure = None;
-            return check(status);
+            return Ok(());
         };
         self.measured_by(Measure { width, height, digits: None })
     }
@@ -2809,6 +2812,34 @@ mod tests {
         );
         assert_eq!(refused.unwrap_err().status, Status::State);
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_reader_that_panics_as_it_is_read_or_dropped_is_no_end_of_the_process() {
+        struct Panics;
+        impl Drop for Panics {
+            fn drop(&mut self) {
+                panic!("a host's own, on its way out");
+            }
+        }
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut figure = Figure::new();
+        figure.set_size(600.0, 300.0, 1.0).unwrap();
+        figure.set_budget_bytes(200_000).unwrap();
+        figure.add_line(&ramp(400_000, 0.0, 1.0), "ramp").unwrap();
+        let held = Panics;
+        let reader: Reader = Box::new(move |_, _: &mut [f64]| {
+            let _ = &held;
+            panic!("a host's own, while it reads");
+        });
+        figure.set_line_reader(0, Some(reader)).unwrap();
+        figure.set_view(1000.0, 1100.0, 1000.0, 1100.0).unwrap();
+        let drawn = figure.scene().map(|scene| scene.lines.len());
+        figure.set_line_reader(0, None).unwrap();
+        std::panic::set_hook(quiet);
+        assert_eq!(drawn.unwrap(), 1);
+        assert_eq!(figure.scene().unwrap().lines.len(), 1);
     }
 
     #[test]

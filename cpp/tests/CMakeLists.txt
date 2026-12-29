@@ -100,3 +100,10 @@ add_executable(test_plotnumbers test_plotnumbers.cpp)
 target_link_libraries(test_plotnumbers PRIVATE plotcore::core Catch2::Catch2WithMain)
 target_include_directories(test_plotnumbers PRIVATE ${PROJECT_SOURCE_DIR}/cpp/src)
 catch_discover_tests(test_plotnumbers)
+
+# --- what nobody meant to hand it ---------------------------------------------
+# Numbers that are none, a saved view written by hand, a machine out of memory:
+# its operator new is its own, and fails when it is told to.
+add_executable(test_plotrobust test_plotrobust.cpp)
+target_link_libraries(test_plotrobust PRIVATE plotcore::core Catch2::Catch2WithMain)
+catch_discover_tests(test_plotrobust)

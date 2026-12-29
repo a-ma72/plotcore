@@ -640,6 +640,8 @@ class View:
         # one -- and a gesture is read against the pane it was laid out at.
         self.figure.set_size(*_pixels_of(self.ax))
         box = self.ax.get_window_extent()
+        if not (box.width > 0.0 and box.height > 0.0):
+            return None  # a window drawn up to nothing has no place in it
         across = (event.x - box.x0) / box.width
         down = (box.y1 - event.y) / box.height
         area = self._scene.area

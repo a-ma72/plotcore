@@ -538,13 +538,21 @@ struct AxisMapping
     /// negative infinity and of a negative number is NaN, and either one lands
     /// the point off the pane where it belongs. Callers that must tell a gap
     /// from a point outside the window ask draws() first.
+    ///
+    /// Held to kFarthestFraction: the distance to a value at the other end of
+    /// the doubles is more than a double holds, and an infinity in one point
+    /// is a NaN in everything worked out between it and the next.
     [[nodiscard]] double fractionOf(double value) const
     {
         if (!usable) {
             return 0.0;
         }
-        return ((logarithmic ? logOf(value, base) : value) - low) / (high - low);
+        return std::clamp(((logarithmic ? logOf(value, base) : value) - low) / (high - low),
+                          -kFarthestFraction, kFarthestFraction);
     }
+
+    /// Further out than any view reaches, and near enough to reckon with.
+    static constexpr double kFarthestFraction = 1e15;
 
     /// ...and back, which is what a pointer position resolves through.
     [[nodiscard]] double valueAt(double fraction) const
@@ -714,7 +722,8 @@ inline constexpr double kMinStrokeWidth = 0.25;
 /// along it in the pane, starting with a dash and leaving no gap where it
 /// meets a solid stretch. What is left is runs, each a dash or a solid stretch
 /// with the dashes it runs into, so a stroke, its triangles and its values
-/// are all cut alike.
+/// are all cut alike. A segment longer than any pane is cut only about the
+/// pane, so what it costs does not grow with the zoom.
 ///
 /// Here rather than in each host because a host that dashes a line its own way
 /// dashes it in its own lengths: the Qt widget, egui and matplotlib were three

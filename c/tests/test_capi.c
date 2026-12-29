@@ -2314,6 +2314,93 @@ static void envelope(void)
     plotcore_figure_free(figure);
 }
 
+/* --- what nobody meant to ask for ------------------------------------------------ */
+
+static plotcore_figure* asking = NULL;
+static int refusals = 0;
+
+/* A host's reader that changes the figure it is read for: clears it, draws it,
+ * and lets it go. Each took the line from under the fold that asked. */
+static int readAndChange(void* context, int64_t first, int64_t count, double* out)
+{
+    refusals += plotcore_clear(asking) == PLOTCORE_ERROR_STATE;
+    refusals += plotcore_remove_line(asking, 0) == PLOTCORE_ERROR_STATE;
+    refusals += plotcore_scene_new(asking) == NULL;
+    refusals += plotcore_line_at(asking, 300, 200, 10) == -1;
+    plotcore_figure_free(asking);
+    /* What only looks may. */
+    CHECK(plotcore_line_count(asking) == 1);
+    CHECK(plotcore_line_length(asking, 0) == 400000);
+    return readRamp(context, first, count, out);
+}
+
+static double measureAndChange(void* context, const char* text, int32_t role)
+{
+    refusals += plotcore_clear(asking) == PLOTCORE_ERROR_STATE;
+    return measureWidth(context, text, role);
+}
+
+static void robust(void)
+{
+    plotcore_figure* figure = plotcore_figure_new();
+    CHECK(figure != NULL);
+    asking = figure;
+    CHECK(plotcore_set_size(figure, 600, 300, 1) == PLOTCORE_OK);
+
+    /* A length no machine holds is an error, and leaves no line behind. */
+    int32_t line = -1;
+    CHECK(plotcore_begin_line(figure, INT64_MAX, "line", &line) != PLOTCORE_OK);
+    CHECK(plotcore_begin_points(figure, INT64_MAX / 8, "points", &line) != PLOTCORE_OK);
+    CHECK(plotcore_line_count(figure) == 0);
+
+    double* values = malloc(400000 * sizeof *values);
+    for (int i = 0; i < 400000; ++i) {
+        values[i] = i;
+    }
+    CHECK(plotcore_set_budget_bytes(figure, 200000) == PLOTCORE_OK);
+    CHECK(plotcore_add_line(figure, values, 400000, "ramp", &line) == PLOTCORE_OK);
+    free(values);
+    CHECK(plotcore_line_base_bucket(figure, 0) > 1);
+    CHECK(plotcore_set_line_reader(figure, 0, readAndChange, NULL, releaseContext) == PLOTCORE_OK);
+    CHECK(plotcore_set_text_measure(figure, measureAndChange, measureHeight, NULL) == PLOTCORE_OK);
+    CHECK(plotcore_set_view(figure, 1000, 1100, 1000, 1100) == PLOTCORE_OK);
+    const int before = reads;
+    plotcore_scene* scene = plotcore_scene_new(figure);
+    CHECK(scene != NULL);
+    CHECK(reads > before);
+    CHECK(refusals >= 5);
+    CHECK(plotcore_scene_line_count(scene) == 1);
+    plotcore_scene_free(scene);
+    /* Asked by nobody, it is the host's to change again. */
+    CHECK(plotcore_set_text_measure(figure, NULL, NULL, NULL) == PLOTCORE_OK);
+
+    /* A whole number past every whole number, and a colour of no colour. */
+    static const double odd[] = {1e300, -1e300, 4294967296.0, 1e-300};
+    static const char* const numbers[] = {"highlighted", "gridStepX", "xLogBase", "legendX",
+                                          "colours.from"};
+    for (size_t i = 0; i < sizeof odd / sizeof *odd; ++i) {
+        for (size_t k = 0; k < sizeof numbers / sizeof *numbers; ++k) {
+            (void)plotcore_set_number(figure, numbers[k], odd[i]);
+        }
+        const plotcore_rgba ink = {odd[i], -odd[i], NAN, INFINITY};
+        CHECK(plotcore_set_line_colour(figure, 0, ink) == PLOTCORE_OK);
+        int32_t has = 0;
+        plotcore_rgba held = {-1, -1, -1, -1};
+        CHECK(plotcore_get_line_colour(figure, 0, &has, &held) == PLOTCORE_OK && has == 1);
+        CHECK(held.red >= 0 && held.red <= 1 && held.green >= 0 && held.green <= 1);
+        CHECK(held.blue == 0 && held.alpha == 1);
+        scene = plotcore_scene_new(figure);
+        CHECK(scene != NULL);
+        plotcore_scene_free(scene);
+    }
+    CHECK(plotcore_set_size(figure, NAN, 300, 1) == PLOTCORE_ERROR_ARGUMENT);
+
+    released = 0;
+    plotcore_figure_free(figure);
+    CHECK(released == 1);
+    asking = NULL;
+}
+
 /* --- a scene as a file ----------------------------------------------------------- */
 
 static void svgFile(void)
@@ -2359,6 +2446,7 @@ int main(int argc, char** argv)
     timeRead();
     envelope();
     svgFile();
+    robust();
     if (argc >= 3) {
         Out out = {NULL, 0, 0};
         put(&out, "%s", "");

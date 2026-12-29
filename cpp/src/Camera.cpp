@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numbers>
 
 // The functions of the same names in H5Scope's src/qml/PlotSurface.qml, with
@@ -66,7 +67,29 @@ double axisPosition(double value, bool logarithmic, double base)
 
 double axisValue(double position, bool logarithmic, double base)
 {
-    return logarithmic ? std::pow(base, position) : position;
+    // Held to what has a logarithm again: a window panned past the smallest
+    // double ends at it, and one that ended at zero would be no window.
+    return logarithmic
+               ? std::clamp(std::pow(base, position), std::numeric_limits<double>::denorm_min(),
+                            std::numeric_limits<double>::max())
+               : position;
+}
+
+Span heldSpan(double low, double high, double air)
+{
+    // An axis is drawn by the difference of its ends, which has to be a number
+    // as well: values near the largest double have none. And the room beside
+    // one value is lost where the doubles are further apart than that.
+    const double from = std::clamp(low, -kFarthest, kFarthest);
+    const double to = std::clamp(high, -kFarthest, kFarthest);
+    if (to > from) {
+        return {from, to};
+    }
+    if (from - air < from && to + air > to) {
+        return {from - air, to + air};
+    }
+    const double wide = std::abs(from) * 0.05;
+    return {from - wide, to + wide};
 }
 
 // The value `at` of the way from `low` to `high`. The inverse of
@@ -135,10 +158,14 @@ Span padded(double low, double high, bool logarithmic, double base)
             to = whole ? at + 1.0 : std::ceil(at);
         }
         const double air = (to - from) * 0.05;
-        return {std::pow(base, from - air), std::pow(base, to + air)};
+        return {axisValue(from - air, true, base), axisValue(to + air, true, base)};
     }
-    const double air = high > low ? (high - low) * 0.05 : 1.0;
-    return {low - air, high + air};
+    const Span whole = heldSpan(low, high, 1.0);
+    if (!(std::min(high, kFarthest) > std::max(low, -kFarthest))) {
+        return whole; // one value, which has its room beside it already
+    }
+    const double air = (whole.high - whole.low) * 0.05;
+    return {whole.low - air, whole.high + air};
 }
 
 // The base a mode and its number resolve to.
@@ -333,7 +360,7 @@ double gridPositiveMin(double low, double high, double step)
 Span xBounds(double low, double high, double positiveMin, bool logarithmic, double base)
 {
     if (!logarithmic) {
-        return {low, high};
+        return {std::clamp(low, -kFarthest, kFarthest), std::clamp(high, -kFarthest, kFarthest)};
     }
     if (!(positiveMin > 0.0) || !(high > positiveMin)) {
         return {1.0, base};
@@ -348,12 +375,23 @@ double maxZoomFor(long long length)
 
 double CameraAxis::viewLow() const
 {
-    return visibleLow(bounds.low, bounds.high, view.zoom, view.pan, logarithmic, base);
+    return window().low;
 }
 
 double CameraAxis::viewHigh() const
 {
-    return visibleHigh(bounds.low, bounds.high, view.zoom, view.pan, logarithmic, base);
+    return window().high;
+}
+
+Span CameraAxis::window() const
+{
+    const double low = visibleLow(bounds.low, bounds.high, view.zoom, view.pan, logarithmic, base);
+    const double high =
+        visibleHigh(bounds.low, bounds.high, view.zoom, view.pan, logarithmic, base);
+    // The whole, for a view that is none of it: one restored or stated for
+    // other lines can be so deep that the doubles have no two places left in
+    // it, or so wide that they do not reach.
+    return high > low && std::isfinite(high - low) ? Span{low, high} : bounds;
 }
 
 double CameraAxis::fullSpan() const

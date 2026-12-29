@@ -25,6 +25,8 @@
 //   wherever the pointer is.
 // - **A window below zero is clipped, not discarded** (positiveSpan).
 // - **Nothing above zero is one empty decade, never a NaN** (padded, xBounds).
+// - **An axis has two ends a double can tell apart, and a span it can hold**
+//   (heldSpan, CameraAxis::window), whatever the values are.
 //
 // Pixels come in pane-local and with y down, as every toolkit delivers them;
 // fractions go out from the bottom of the pane.
@@ -76,6 +78,15 @@ struct GestureFocus
 
 // --- PlotSurface.qml's arithmetic ------------------------------------------
 
+/// As far from zero as an axis reaches: the span of two such ends, padded and
+/// panned, is still a number. Values past it are drawn off the pane.
+inline constexpr double kFarthest = 4.0e307;
+
+/// `low`..`high` as an axis can have them: no further out than kFarthest, and
+/// for one value `air` either side of it, or as much as the doubles there can
+/// tell apart -- half a unit beside a time in nanoseconds since 1970 is none.
+[[nodiscard]] Span heldSpan(double low, double high, double air);
+
 [[nodiscard]] double axisPosition(double value, bool logarithmic, double base);
 [[nodiscard]] double axisValue(double position, bool logarithmic, double base);
 [[nodiscard]] double valueAlong(double low, double high, double at, bool logarithmic, double base);
@@ -126,6 +137,9 @@ struct CameraAxis
     /// for none. The viewer sets it on x only.
     double minimumSpan = 0.0;
 
+    /// What the view shows: always two ends a double tells apart, the whole
+    /// where zoom and pan come to none.
+    [[nodiscard]] Span window() const;
     [[nodiscard]] double viewLow() const;
     [[nodiscard]] double viewHigh() const;
     /// The current window, in the units a pan is measured in.

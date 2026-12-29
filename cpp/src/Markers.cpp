@@ -35,6 +35,11 @@ double barsDistance(double x, double y, double arm, double width)
     return std::min(boxDistance(x, y, arm, width / 2.0), boxDistance(x, y, width / 2.0, arm));
 }
 
+/// The largest radius and the heaviest edge of a marker, in pixels of the
+/// image: its stamp is the square of it, and a run of its pixels a sixteen-bit
+/// number.
+constexpr double kLargest = 2048.0;
+
 constexpr std::array<const char*, 5> kNames{"circle", "square", "diamond", "cross", "plus"};
 
 } // namespace
@@ -118,7 +123,8 @@ void paintMarkers(std::span<const Point> centres, std::span<const Rgba> colours,
         return;
     }
     Marker shape = marker;
-    shape.radius = std::max(marker.radius, 0.5);
+    shape.radius = std::isfinite(marker.radius) ? std::clamp(marker.radius, 0.5, kLargest) : 0.5;
+    shape.edge = std::isfinite(marker.edge) ? std::clamp(marker.edge, 0.0, kLargest) : 1.0;
     const double r = shape.radius;
     const double reach = shape.reach() + 0.5;
     // A filled disc is covered by `r + 1/2 - d` as it always was, to the bit:
@@ -133,7 +139,7 @@ void paintMarkers(std::span<const Point> centres, std::span<const Rgba> colours,
     // the centre is rounded to, a thirty-second of a pixel at most, moves the
     // edge by that and nothing else. A large dot is stamped from four steps a
     // pixel, so the stamps stay a few megabytes.
-    const int steps = r > 16.0 ? 4 : 16;
+    const int steps = r > 256.0 ? 1 : r > 16.0 ? 4 : 16;
     const int around = static_cast<int>(std::ceil(reach));
     const int side = 2 * around + 2;
     const auto stampSize = static_cast<std::size_t>(side) * static_cast<std::size_t>(side);
@@ -279,6 +285,9 @@ void paintMarkers(std::span<const Point> centres, std::span<const Rgba> colours,
                 const auto j = static_cast<int>(py - top);
                 const long long from = std::max<long long>(left + span[2 * j], x0);
                 const long long to = std::min<long long>(left + span[2 * j + 1], x1);
+                if (to < from) {
+                    continue; // nothing of it in this row, and no pixel to point at
+                }
                 const std::size_t row = static_cast<std::size_t>(py) - rowFrom;
                 const float* covered = cover + j * side - left;
                 float* pixel = &ink[4 * (row * w + static_cast<std::size_t>(std::max(from, 0LL)))];

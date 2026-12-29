@@ -229,12 +229,78 @@ void stepRuns(std::vector<Point>& points, std::vector<PlotRun>& runs)
     points = std::move(stepped);
 }
 
+namespace {
+
+/// The least a dash is drawn for, in pixels, and the least from one to the next.
+constexpr double kLeastDash = 1e-2;
+constexpr double kLeastPeriod = 0.25;
+/// The most dashes of one line: a hundred megabytes of them.
+constexpr double kMostDashes = 2e6;
+/// A segment longer than this reaches further than any pane does, and is
+/// dashed only within kNearPane of the pane's corner.
+constexpr double kLongSegment = 4e5;
+constexpr double kNearPane = 1.5e5;
+
+/// Where the segment from `p` to `q` comes within kNearPane of the pane's
+/// corner, either way, and where it leaves again, as shares of its length; the
+/// second no more than the first where it never does.
+std::pair<double, double> nearPane(Point p, Point q)
+{
+    double enter = 0.0;
+    double leave = 1.0;
+    const auto between = [&](double from, double to) {
+        const double along = to - from;
+        if (along == 0.0) {
+            if (std::abs(from) > kNearPane) {
+                leave = 0.0;
+            }
+            return;
+        }
+        const double a = (-kNearPane - from) / along;
+        const double b = (kNearPane - from) / along;
+        enter = std::max(enter, std::min(a, b));
+        leave = std::min(leave, std::max(a, b));
+    };
+    between(p.x(), q.x());
+    between(p.y(), q.y());
+    return {enter, leave};
+}
+
+/// About how many dashes the dashed segments of `runs` come to.
+double dashesOf(const std::vector<Point>& points, const std::vector<PlotRun>& runs,
+                std::span<const unsigned char> dashed, double period)
+{
+    double length = 0.0;
+    for (const PlotRun& run : runs) {
+        for (int i = run.first; i + 1 < run.first + run.count; ++i) {
+            const auto at = static_cast<std::size_t>(i);
+            if (at < dashed.size() && dashed[at] != 0) {
+                const Point p = points[at];
+                const Point q = points[at + 1];
+                length += std::min(std::hypot(q.x() - p.x(), q.y() - p.y()), 4.0 * kNearPane);
+            }
+        }
+    }
+    return length / period;
+}
+
+} // namespace
+
 void dashRuns(std::vector<Point>& points, std::vector<PlotRun>& runs,
               std::span<const unsigned char> dashed, double on, double off)
 {
-    if (!(on > 0.0) || !(off >= 0.0)) {
+    if (!(on > 0.0) || !(off >= 0.0) || !std::isfinite(on + off)) {
         return;
     }
+    // A pattern finer than a pixel shows is a stroke, and so is one of more
+    // dashes than a pane has room for: a line that fills its pane from edge to
+    // edge, or a pane larger than any screen.
+    const double period = on + off;
+    if (period < kLeastPeriod || dashesOf(points, runs, dashed, period) > kMostDashes) {
+        return;
+    }
+    // A dash of no length is still one, and moves the walk along by something.
+    on = std::max(on, kLeastDash);
     std::vector<Point> outPoints;
     std::vector<PlotRun> outRuns;
     outPoints.reserve(points.size());
@@ -289,7 +355,21 @@ void dashRuns(std::vector<Point>& points, std::vector<PlotRun>& runs,
             }
             const double length = std::hypot(q.x() - p.x(), q.y() - p.y());
             double t = 0.0;
-            while (t < length) {
+            // A segment to a sample far outside the pane is as long as the zoom
+            // makes it, and its dashes out there are millions that nobody sees:
+            // they are counted, and what is cut is the part about the pane.
+            double end = length;
+            if (length > kLongSegment) {
+                const auto [enter, leave] = nearPane(p, q);
+                end = leave * length;
+                const double skipped = enter * length;
+                if (skipped > 0.0 || !(leave > enter)) {
+                    close();
+                    t = leave > enter ? skipped : length;
+                    phase = std::fmod(phase + t, period);
+                }
+            }
+            while (t < end) {
                 if (phase < on) {
                     if (!open) {
                         start(along(p, q, t / length));
@@ -318,6 +398,10 @@ void dashRuns(std::vector<Point>& points, std::vector<PlotRun>& runs,
                         t = length;
                     }
                 }
+            }
+            if (t < length) {
+                close();
+                phase = std::fmod(phase + (length - t), period);
             }
             if (open) {
                 add(q); // the segment ended inside a dash

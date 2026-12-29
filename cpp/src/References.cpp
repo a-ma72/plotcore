@@ -110,9 +110,15 @@ std::optional<Clipped> clip(Upright from, Upright to, double low = kLow, double 
         !edge(dv, high - from.v)) {
         return std::nullopt;
     }
+    // Held to the square again: cut out of a segment many times as long, an end
+    // is only as exact as that segment's own ends are.
+    const auto at = [&](double t) {
+        return Upright{std::clamp(from.u + t * du, low, high),
+                       std::clamp(from.v + t * dv, low, high)};
+    };
     Clipped out;
-    out.from = {from.u + t0 * du, from.v + t0 * dv};
-    out.to = {from.u + t1 * du, from.v + t1 * dv};
+    out.from = at(t0);
+    out.to = at(t1);
     out.cutFrom = t0 > 0.0;
     out.cutTo = t1 < 1.0;
     return out;
@@ -306,7 +312,7 @@ void slope(int id, const Reference& reference, const ReferenceFrame& frame, std:
                           (frame.x.logarithmic && frame.y.logarithmic && reference.slope > 0.0 &&
                            std::abs(intercept) <= 1e-12 * std::max(std::abs(reference.y0), 1e-300));
     const double across = frame.flipped ? frame.area.height : frame.area.width;
-    const int count = straight ? 2 : std::clamp(static_cast<int>(across / 2.0), 16, 4096);
+    const int count = straight ? 2 : static_cast<int>(std::clamp(across / 2.0, 16.0, 4096.0));
     std::vector<Upright> samples;
     samples.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {

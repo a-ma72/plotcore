@@ -99,6 +99,9 @@ private:
     [[nodiscard]] Range range(const PaneRect& box) const;
 
     PaneRect area_;
+    /// How wide and how tall a cell is, in pixels.
+    double cellX_ = 0.0;
+    double cellY_ = 0.0;
     int across_ = 0;
     int down_ = 0;
     std::vector<unsigned char> cells_;

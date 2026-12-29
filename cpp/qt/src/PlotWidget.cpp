@@ -157,7 +157,7 @@ QFont PlotWidget::roleFont(TextRole role) const
         return fonts_[slot(role)];
     }
     QFont font = this->font();
-    font.setPixelSize(static_cast<int>(std::lround(figure_.style().pixelsOf(role))));
+    font.setPixelSize(std::max(1, static_cast<int>(std::lround(figure_.style().pixelsOf(role)))));
     if (role == TextRole::Title) {
         font.setWeight(QFont::DemiBold);
     }
@@ -248,8 +248,14 @@ void PlotWidget::resizeEvent(QResizeEvent* event)
 
 void PlotWidget::paintEvent(QPaintEvent*)
 {
-    figure_.setSize(width(), height(), devicePixelRatioF());
-    scene_ = figure_.scene();
+    try {
+        figure_.setSize(width(), height(), devicePixelRatioF());
+        scene_ = figure_.scene();
+    }
+    catch (...) {
+        // An exception out of an event handler ends the process. With no memory
+        // for a frame, or a reader of the host's that threw, the last one stands.
+    }
     QPainter painter(this);
     paintScene(painter, scene_);
 }

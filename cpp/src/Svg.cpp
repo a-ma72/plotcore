@@ -43,9 +43,9 @@ public:
     /// and a third of the bytes of a double written whole.
     void number(double value)
     {
-        if (!std::isfinite(value)) {
-            value = 0.0;
-        }
+        // Bounded by what the buffer takes, and by what a reader does: past
+        // this no renderer counts in thousandths.
+        value = std::isfinite(value) ? std::clamp(value, -1e12, 1e12) : 0.0;
         char buffer[48];
         const auto written =
             std::to_chars(buffer, buffer + sizeof buffer, value, std::chars_format::fixed, 3);
@@ -90,7 +90,8 @@ public:
     {
         static constexpr std::string_view kHex = "0123456789abcdef";
         const auto channel = [](double value) {
-            return static_cast<unsigned>(std::clamp(std::lround(value * 255.0), 0L, 255L));
+            return value > 0.0 ? static_cast<unsigned>(std::lround(std::min(value, 1.0) * 255.0))
+                               : 0U;
         };
         out += ' ';
         out += paint;

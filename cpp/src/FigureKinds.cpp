@@ -110,9 +110,14 @@ std::optional<Cut> clipped(Point from, Point to, double x0, double y0, double x1
         !edge(dy, y1 - from.y())) {
         return std::nullopt;
     }
+    // Held to the box again: cut out of a segment many times as long, an end
+    // is only as exact as that segment's own ends are.
+    const auto at = [&](double t) {
+        return Point(std::clamp(from.x() + t * dx, x0, x1), std::clamp(from.y() + t * dy, y0, y1));
+    };
     Cut out;
-    out.from = Point(from.x() + t0 * dx, from.y() + t0 * dy);
-    out.to = Point(from.x() + t1 * dx, from.y() + t1 * dy);
+    out.from = at(t0);
+    out.to = at(t1);
     out.cutFrom = t0 > 0.0;
     out.cutTo = t1 < 1.0;
     return out;
@@ -550,8 +555,12 @@ std::optional<PaneImage> gridImage(const GridValues& grid, const AxisMapping& xM
     if (pane.transposed) {
         corner = transposedPoint(corner, pane);
     }
-    const long long phase =
-        std::llround((corner.x() + area.x) * ratio) + std::llround((corner.y() + area.y) * ratio);
+    // Less the whole periods, which a corner far off the pane is many of.
+    const auto within = [&](double at) {
+        const double left = std::fmod(at * ratio, static_cast<double>(period));
+        return std::isfinite(left) ? std::llround(left) : 0LL;
+    };
+    const long long phase = within(corner.x() + area.x) + within(corner.y() + area.y);
 
     std::size_t last = grid.values.size();
     std::array<std::uint8_t, 4> plain{};
@@ -592,6 +601,14 @@ std::optional<PaneImage> gridImage(const GridValues& grid, const AxisMapping& xM
 }
 
 } // namespace
+
+double imageRatio(const PaneRect& area, double ratio)
+{
+    // Half a gigabyte of them, which is a pane of 16 384 by 8192.
+    constexpr double kMostPixels = 134217728.0;
+    const double pixels = area.width * area.height * ratio * ratio;
+    return pixels > kMostPixels ? ratio * std::sqrt(kMostPixels / pixels) : ratio;
+}
 
 GridEdges gridEdges(std::span<const double> nodes, bool logarithmic)
 {
@@ -867,7 +884,8 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
                 }
                 return missing;
             };
-            out.image = gridImage(*grid, xMap, yMap, view, pane, a, ratio, opacity, colourOf);
+            out.image = gridImage(*grid, xMap, yMap, view, pane, a, imageRatio(a, ratio), opacity,
+                                  colourOf);
         }
     }
 

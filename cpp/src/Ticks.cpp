@@ -84,7 +84,9 @@ double fractionOn(double value, double low, double high, bool logarithmic, doubl
     if (!std::isfinite(span) || !(span > 0.0)) {
         return 0.0;
     }
-    return ((logarithmic ? logOf(value, base) : value) - from) / span;
+    // As AxisMapping::fractionOf holds it.
+    return std::clamp(((logarithmic ? logOf(value, base) : value) - from) / span,
+                      -AxisMapping::kFarthestFraction, AxisMapping::kFarthestFraction);
 }
 
 // A round tick spacing giving roughly `target` ticks across `span`: 1, 2
@@ -236,7 +238,11 @@ std::vector<double> ticksBetween(double low, double high, double step)
     const double first = std::ceil(low / step - 1e-9);
     for (int i = 0; i < 512; ++i) {
         const double value = (first + i) * step;
-        if (value > high + step * 1e-9) {
+        if (!(value <= high + step * 1e-9)) {
+            break;
+        }
+        // Too far from zero to count in steps of this: the next is the last.
+        if (!found.empty() && !(value > found.back())) {
             break;
         }
         found.push_back(value);
@@ -503,6 +509,10 @@ LogLocated logLocate(double low, double high, double base, int request, int targ
     return located;
 }
 
+// As many multiples of one power as are numbered. A base is any number above
+// one, and one of 1e300 has more of them than there is time to count.
+constexpr double kMostSublabels = 4096.0;
+
 // `LogFormatter.set_locs`: which multiples of a power are numbered on an
 // axis running `low`..`high`, as the set of whole coefficients allowed.
 //
@@ -534,16 +544,17 @@ std::vector<double> logSublabels(double low, double high, double base)
     }
     std::vector<double> found;
     if (lmax - lmin > 0.4) {
-        const double count = std::floor(std::floor(base) / 2.0) + 1.0;
+        const double count = std::min(std::floor(std::floor(base) / 2.0) + 1.0, kMostSublabels);
         for (double i = 0.0; i < count; ++i) {
             const double c = jsRound(std::pow(base, count > 1.0 ? i / (count - 1.0) : 0.0));
-            if (std::find(found.begin(), found.end(), c) == found.end()) {
+            // They ascend, so one there already is the last.
+            if (found.empty() || found.back() != c) {
                 found.push_back(c);
             }
         }
         return found;
     }
-    for (double c = 1.0; c <= base; ++c) {
+    for (double c = 1.0; c <= std::min(base, kMostSublabels); ++c) {
         found.push_back(c);
     }
     return found;

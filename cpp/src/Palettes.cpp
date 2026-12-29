@@ -56,7 +56,7 @@ double channel(std::string_view hex, std::size_t at)
 bool sameColour(const Rgba& a, const Rgba& b)
 {
     const auto byte = [](double v) {
-        return static_cast<int>(jsRound(std::clamp(v, 0.0, 1.0) * 255.0));
+        return v > 0.0 ? static_cast<int>(jsRound(std::min(v, 1.0) * 255.0)) : 0;
     };
     return byte(a.red) == byte(b.red) && byte(a.green) == byte(b.green) &&
            byte(a.blue) == byte(b.blue) && byte(a.alpha) == byte(b.alpha);
@@ -90,8 +90,10 @@ Rgba colourOf(std::string_view hex)
 
 std::string hexOf(const Rgba& colour)
 {
+    // Zero for what is no number, which a clamp hands on and a cast has no
+    // answer for.
     const auto byte = [](double v) {
-        return static_cast<unsigned>(jsRound(std::clamp(v, 0.0, 1.0) * 255.0));
+        return v > 0.0 ? static_cast<unsigned>(jsRound(std::min(v, 1.0) * 255.0)) : 0U;
     };
     char text[12];
     if (byte(colour.alpha) == 255U) {
