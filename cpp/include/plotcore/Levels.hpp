@@ -656,6 +656,12 @@ struct ColumnGrid
 {
     /// Axis positions a column: x, or its logarithm on a logarithmic axis.
     double perColumn = 0.0;
+    /// Added to `k * perColumn` before a logarithmic grid takes the power: a
+    /// grid whose columns are a display grid's, inverse-mapped through a
+    /// line's x factor and offset, is not aligned on a whole column of its
+    /// own, and `first` is a whole number. Nought for every grid columnGridFor
+    /// makes.
+    double origin = 0.0;
     bool logarithmic = false;
     double base = 10.0;
     /// The grid's column at the pane's first device column.
@@ -673,14 +679,15 @@ struct ColumnGrid
     /// is in. It may be outside them.
     [[nodiscard]] long long columnAt(double position) const
     {
-        return static_cast<long long>(std::floor(position / perColumn)) - first;
+        return static_cast<long long>(std::floor((position - origin) / perColumn)) - first;
     }
     /// Whether `other` is this grid moved along: the same columns, so what
     /// has been folded for one is true of the other.
     [[nodiscard]] bool sameColumns(const ColumnGrid& other) const
     {
-        return perColumn == other.perColumn && logarithmic == other.logarithmic &&
-               base == other.base && count == other.count && partial == other.partial;
+        return perColumn == other.perColumn && origin == other.origin &&
+               logarithmic == other.logarithmic && base == other.base && count == other.count &&
+               partial == other.partial;
     }
     [[nodiscard]] bool operator==(const ColumnGrid&) const = default;
 };

@@ -354,7 +354,7 @@ void addCorner(std::vector<Point>& ring, Point at)
 // never lost. Only the bins the pane shows are walked: the edges ascend.
 void binsOnPane(const BinCounts& bins, const AxisMapping& xMap, const AxisMapping& yMap,
                 const PlotView& view, double narrow, std::vector<Bar>& bars,
-                std::vector<std::vector<Point>>& rings)
+                std::vector<std::vector<Point>>& rings, double zero = 0.0)
 {
     const double low = -kOverPixels;
     const double right = view.width + kOverPixels;
@@ -362,7 +362,7 @@ void binsOnPane(const BinCounts& bins, const AxisMapping& xMap, const AxisMappin
     const auto down = [&](double value) {
         return std::clamp(view.height - yMap.fractionOf(value) * view.height, low, foot);
     };
-    const double base = yMap.draws(0.0) ? down(0.0) : foot;
+    const double base = yMap.draws(zero) ? down(zero) : foot;
     const std::size_t n =
         std::min(bins.counts.size(), bins.edges.empty() ? 0 : bins.edges.size() - 1);
     if (n == 0) {
@@ -705,17 +705,26 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
     bool thinned = false;
     if (drawn.kind == LineKind::Path) {
         if (const std::optional<PathPoints> path = source().drawPath(index)) {
-            pathOnPane(*path, xMap, yMap, view, 0.5 / ratio, points, runs, thinned);
+            std::vector<double> xs(path->x.begin(), path->x.end());
+            std::vector<double> ys(path->y.begin(), path->y.end());
+            for (double& x : xs) {
+                x = mapX(index, x);
+            }
+            for (double& y : ys) {
+                y = mapY(index, y);
+            }
+            const PathPoints drawnPath{xs, ys};
+            pathOnPane(drawnPath, xMap, yMap, view, 0.5 / ratio, points, runs, thinned);
             // A marker marks a point, so only while every point is drawn, and
             // only the ones on the pane.
             if (own.markers.value_or(settings_.markers) && !thinned) {
-                const std::size_t n = std::min(path->x.size(), path->y.size());
+                const std::size_t n = std::min(xs.size(), ys.size());
                 for (std::size_t i = 0; i < n; ++i) {
-                    if (!xMap.draws(path->x[i]) || !yMap.draws(path->y[i])) {
+                    if (!xMap.draws(xs[i]) || !yMap.draws(ys[i])) {
                         continue;
                     }
-                    const Point at(xMap.fractionOf(path->x[i]) * view.width,
-                                   view.height - yMap.fractionOf(path->y[i]) * view.height);
+                    const Point at(xMap.fractionOf(xs[i]) * view.width,
+                                   view.height - yMap.fractionOf(ys[i]) * view.height);
                     if (at.x() >= 0.0 && at.x() <= view.width && at.y() >= 0.0 &&
                         at.y() <= view.height) {
                         out.markers.push_back(onPane(at));
@@ -725,10 +734,31 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
         }
     }
     if (drawn.kind == LineKind::Band) {
-        const std::optional<ColumnGrid> grid =
+        std::optional<ColumnGrid> grid =
             columnGridFor(view.xMin, view.xMax, view.xLog, view.xLogBase, view.width * ratio);
-        const std::vector<BandStation> stations =
+        if (grid.has_value() && !identityX(index)) {
+            if (const std::optional<ColumnGrid> data = dataGridOf(index, *grid)) {
+                grid = data;
+            }
+            else {
+                const Span dataX = unmapXSpan(index, view.xMin, view.xMax);
+                grid = columnGridFor(dataX.low, dataX.high, view.xLog, view.xLogBase,
+                                     view.width * ratio);
+            }
+        }
+        std::vector<BandStation> stations =
             grid.has_value() ? source().drawBand(index, *grid) : std::vector<BandStation>{};
+        for (BandStation& station : stations) {
+            station.x = mapX(index, station.x);
+            station.low = mapY(index, station.low);
+            station.high = mapY(index, station.high);
+            if (std::isfinite(station.mean)) {
+                station.mean = mapY(index, station.mean);
+            }
+            if (station.low > station.high) {
+                std::swap(station.low, station.high);
+            }
+        }
         out.fill = ink;
         out.fill.alpha *= s.bandFill;
         if (want.areas) {
@@ -827,9 +857,22 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
     }
     if (drawn.kind == LineKind::Bins) {
         if (const std::optional<BinCounts> bins = source().drawBins(index)) {
+            std::vector<double> edges(bins->edges.begin(), bins->edges.end());
+            std::vector<double> counts(bins->counts.begin(), bins->counts.end());
+            for (double& edge : edges) {
+                edge = mapX(index, edge);
+            }
+            for (double& count : counts) {
+                count = mapY(index, count);
+            }
+            if (edges.size() >= 2 && edges.front() > edges.back()) {
+                std::reverse(edges.begin(), edges.end());
+                std::reverse(counts.begin(), counts.end());
+            }
+            const BinCounts drawnBins{edges, counts};
             std::vector<Bar> bars;
             std::vector<std::vector<Point>> rings;
-            binsOnPane(*bins, xMap, yMap, view, 1.0 / ratio, bars, rings);
+            binsOnPane(drawnBins, xMap, yMap, view, 1.0 / ratio, bars, rings, mapY(index, 0.0));
             // Filled at a fraction of the line's strength, which dims and
             // brightens with it.
             out.fill = ink;
@@ -869,6 +912,35 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
 
     if (drawn.kind == LineKind::Grid && want.images) {
         if (const std::optional<GridValues> grid = source().drawGrid(index)) {
+            std::vector<double> xs(grid->x.begin(), grid->x.end());
+            std::vector<double> ys(grid->y.begin(), grid->y.end());
+            for (double& x : xs) {
+                x = mapX(index, x);
+            }
+            for (double& y : ys) {
+                y = mapY(index, y);
+            }
+            std::vector<double> values(grid->values.begin(), grid->values.end());
+            if (xs.size() >= 2 && xs.front() > xs.back()) {
+                std::reverse(xs.begin(), xs.end());
+                for (std::size_t j = 0; j < ys.size(); ++j) {
+                    std::reverse(values.begin() + static_cast<std::ptrdiff_t>(j * xs.size()),
+                                 values.begin() + static_cast<std::ptrdiff_t>((j + 1) * xs.size()));
+                }
+            }
+            if (ys.size() >= 2 && ys.front() > ys.back()) {
+                std::reverse(ys.begin(), ys.end());
+                for (std::size_t j = 0; j < ys.size() / 2; ++j) {
+                    for (std::size_t i = 0; i < xs.size(); ++i) {
+                        std::swap(values[j * xs.size() + i],
+                                  values[(ys.size() - 1 - j) * xs.size() + i]);
+                    }
+                }
+            }
+            GridValues drawnGrid = *grid;
+            drawnGrid.x = xs;
+            drawnGrid.y = ys;
+            drawnGrid.values = values;
             // Through the colour axis, whose window and map are found once:
             // a value outside it, or none, in colourMissing, or not drawn.
             double low = 0.0;
@@ -884,8 +956,8 @@ void Figure::drawShape(int position, const PlotView& upright, const PlotView& pa
                 }
                 return missing;
             };
-            out.image = gridImage(*grid, xMap, yMap, view, pane, a, imageRatio(a, ratio), opacity,
-                                  colourOf);
+            out.image = gridImage(drawnGrid, xMap, yMap, view, pane, a, imageRatio(a, ratio),
+                                  opacity, colourOf);
         }
     }
 
@@ -957,16 +1029,24 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
         if (!path.has_value()) {
             return std::nullopt;
         }
-        const std::size_t n = std::min(path->x.size(), path->y.size());
+        std::vector<double> xs(path->x.begin(), path->x.end());
+        std::vector<double> ys(path->y.begin(), path->y.end());
+        for (double& x : xs) {
+            x = mapX(drawn.line, x);
+        }
+        for (double& y : ys) {
+            y = mapY(drawn.line, y);
+        }
+        const std::size_t n = std::min(xs.size(), ys.size());
         double nearest = kInfinity;
         std::size_t chosen = n;
         std::optional<Point> previous;
         for (std::size_t i = 0; i < n; ++i) {
-            if (!xMap.draws(path->x[i]) || !yMap.draws(path->y[i])) {
+            if (!xMap.draws(xs[i]) || !yMap.draws(ys[i])) {
                 previous.reset();
                 continue;
             }
-            const Point here = placed(path->x[i], path->y[i]);
+            const Point here = placed(xs[i], ys[i]);
             double along = 0.0;
             const double distance = previous.has_value()
                                         ? toSegment(at, *previous, here, along)
@@ -976,8 +1056,7 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
                 chosen = previous.has_value() && along < 0.5 ? i - 1 : i;
                 // The nearer end of a segment whose start was a break is still
                 // its start: the element before it is the one placed.
-                while (chosen < i &&
-                       !(xMap.draws(path->x[chosen]) && yMap.draws(path->y[chosen]))) {
+                while (chosen < i && !(xMap.draws(xs[chosen]) && yMap.draws(ys[chosen]))) {
                     ++chosen;
                 }
             }
@@ -987,8 +1066,8 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
             return std::nullopt;
         }
         ShapePick pick;
-        pick.x = path->x[chosen];
-        pick.y = path->y[chosen];
+        pick.x = xs[chosen];
+        pick.y = ys[chosen];
         const Point on = placeOn(position, pane, pick.x, pick.y);
         pick.px = on.x();
         pick.py = on.y();
@@ -1000,13 +1079,37 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
         // The station nearest the pointer along x, read as its two curves, and
         // near by the nearer of them: a line drawn over the band is still the
         // one read where it is nearer.
-        const std::optional<ColumnGrid> grid =
+        std::optional<ColumnGrid> grid =
             columnGridFor(view.xMin, view.xMax, view.xLog, view.xLogBase,
                           view.width * std::max(view.pixelRatio, 1.0));
         if (!grid.has_value()) {
             return std::nullopt;
         }
-        const std::vector<BandStation> stations = source().drawBand(drawn.line, *grid);
+        if (!identityX(drawn.line)) {
+            if (const std::optional<ColumnGrid> data = dataGridOf(drawn.line, *grid)) {
+                grid = data;
+            }
+            else {
+                const Span dataX = unmapXSpan(drawn.line, view.xMin, view.xMax);
+                grid = columnGridFor(dataX.low, dataX.high, view.xLog, view.xLogBase,
+                                     view.width * std::max(view.pixelRatio, 1.0));
+            }
+        }
+        if (!grid.has_value()) {
+            return std::nullopt;
+        }
+        std::vector<BandStation> stations = source().drawBand(drawn.line, *grid);
+        for (BandStation& station : stations) {
+            station.x = mapX(drawn.line, station.x);
+            station.low = mapY(drawn.line, station.low);
+            station.high = mapY(drawn.line, station.high);
+            if (std::isfinite(station.mean)) {
+                station.mean = mapY(drawn.line, station.mean);
+            }
+            if (station.low > station.high) {
+                std::swap(station.low, station.high);
+            }
+        }
         const BandStation* nearest = nullptr;
         double across = kInfinity;
         for (const BandStation& station : stations) {
@@ -1062,16 +1165,30 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
         if (n == 0) {
             return std::nullopt;
         }
+        std::vector<double> edges(bins->edges.begin(), bins->edges.end());
+        std::vector<double> counts(bins->counts.begin(), bins->counts.end());
+        for (double& edge : edges) {
+            edge = mapX(drawn.line, edge);
+        }
+        for (double& count : counts) {
+            count = mapY(drawn.line, count);
+        }
+        bool reversed = false;
+        if (edges.size() >= 2 && edges.front() > edges.back()) {
+            std::reverse(edges.begin(), edges.end());
+            std::reverse(counts.begin(), counts.end());
+            reversed = true;
+        }
         const double x = xMap.valueAt(at.x() / view.width);
-        const auto above = std::upper_bound(bins->edges.begin(), bins->edges.end(), x);
+        const auto above = std::upper_bound(edges.begin(), edges.end(), x);
         const auto i = static_cast<std::size_t>(std::clamp<std::ptrdiff_t>(
-            above - bins->edges.begin() - 1, 0, static_cast<std::ptrdiff_t>(n) - 1));
-        const double count = bins->counts[i];
-        if (!yMap.draws(count) || !xMap.draws(bins->edges[i]) || !xMap.draws(bins->edges[i + 1])) {
+            above - edges.begin() - 1, 0, static_cast<std::ptrdiff_t>(n) - 1));
+        const double count = counts[i];
+        if (!yMap.draws(count) || !xMap.draws(edges[i]) || !xMap.draws(edges[i + 1])) {
             return std::nullopt;
         }
-        const double left = xMap.fractionOf(bins->edges[i]) * view.width;
-        const double right = xMap.fractionOf(bins->edges[i + 1]) * view.width;
+        const double left = xMap.fractionOf(edges[i]) * view.width;
+        const double right = xMap.fractionOf(edges[i + 1]) * view.width;
         const double top = view.height - yMap.fractionOf(count) * view.height;
         const double across = std::max({left - at.x(), 0.0, at.x() - right});
         ShapePick pick;
@@ -1082,9 +1199,9 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
         const Point on = placeOn(position, pane, pick.x, pick.y);
         pick.px = on.x();
         pick.py = on.y();
-        pick.element = static_cast<long long>(i);
+        pick.element = static_cast<long long>(reversed ? n - 1 - i : i);
         pick.distance = std::hypot(across, at.y() - top);
-        pick.xRange = Span{bins->edges[i], bins->edges[i + 1]};
+        pick.xRange = Span{edges[i], edges[i + 1]};
         best = pick;
     }
     if (drawn.kind == LineKind::Grid) {
@@ -1093,20 +1210,37 @@ std::optional<Figure::ShapePick> Figure::pickShape(int position, const PlotView&
         if (!grid.has_value() || grid->values.size() != grid->x.size() * grid->y.size()) {
             return std::nullopt;
         }
-        const long long i =
-            tileOf(gridEdges(grid->x, view.xLog), xMap.valueAt(at.x() / view.width));
+        std::vector<double> xs(grid->x.begin(), grid->x.end());
+        std::vector<double> ys(grid->y.begin(), grid->y.end());
+        for (double& x : xs) {
+            x = mapX(drawn.line, x);
+        }
+        for (double& y : ys) {
+            y = mapY(drawn.line, y);
+        }
+        const bool xRev = xs.size() >= 2 && xs.front() > xs.back();
+        const bool yRev = ys.size() >= 2 && ys.front() > ys.back();
+        if (xRev) {
+            std::reverse(xs.begin(), xs.end());
+        }
+        if (yRev) {
+            std::reverse(ys.begin(), ys.end());
+        }
+        const long long i = tileOf(gridEdges(xs, view.xLog), xMap.valueAt(at.x() / view.width));
         const long long j =
-            tileOf(gridEdges(grid->y, view.yLog), yMap.valueAt(1.0 - at.y() / view.height));
+            tileOf(gridEdges(ys, view.yLog), yMap.valueAt(1.0 - at.y() / view.height));
         if (i < 0 || j < 0) {
             return std::nullopt;
         }
         ShapePick pick;
-        pick.x = grid->x[static_cast<std::size_t>(i)];
-        pick.y = grid->y[static_cast<std::size_t>(j)];
+        pick.x = xs[static_cast<std::size_t>(i)];
+        pick.y = ys[static_cast<std::size_t>(j)];
         const Point on = placeOn(position, pane, pick.x, pick.y);
         pick.px = on.x();
         pick.py = on.y();
-        pick.element = j * static_cast<long long>(grid->x.size()) + i;
+        const long long oi = xRev ? static_cast<long long>(grid->x.size()) - 1 - i : i;
+        const long long oj = yRev ? static_cast<long long>(grid->y.size()) - 1 - j : j;
+        pick.element = oj * static_cast<long long>(grid->x.size()) + oi;
         pick.value = grid->values[static_cast<std::size_t>(pick.element)];
         pick.distance = kUnderReach;
         best = pick;
@@ -1123,8 +1257,8 @@ std::optional<Span> Figure::shapeYWithin(int position, double low, double high) 
         if (const std::optional<PathPoints> path = source().drawPath(drawn.line)) {
             const std::size_t n = std::min(path->x.size(), path->y.size());
             for (std::size_t i = 0; i < n; ++i) {
-                const double x = path->x[i];
-                const double y = path->y[i];
+                const double x = mapX(drawn.line, path->x[i]);
+                const double y = mapY(drawn.line, path->y[i]);
                 if (x >= low && x <= high && std::isfinite(y) && (!settings_.yLog || y > 0.0)) {
                     least = std::min(least, y);
                     most = std::max(most, y);
@@ -1135,13 +1269,15 @@ std::optional<Span> Figure::shapeYWithin(int position, double low, double high) 
     if (drawn.kind == LineKind::Band) {
         // Folded over the window at a fine grid of its own: the least of the
         // low curve and the greatest of the high one in it.
+        const Span dataX = unmapXSpan(drawn.line, low, high);
         if (const std::optional<ColumnGrid> grid =
-                columnGridFor(low, high, settings_.xLog, settings_.xLogBase, 1024.0)) {
-            for (const BandStation& station : source().drawBand(drawn.line, *grid)) {
+                columnGridFor(dataX.low, dataX.high, settings_.xLog, settings_.xLogBase, 1024.0)) {
+            for (BandStation station : source().drawBand(drawn.line, *grid)) {
+                station.x = mapX(drawn.line, station.x);
                 if (!(station.x >= low && station.x <= high)) {
                     continue;
                 }
-                for (const double y : {station.low, station.high}) {
+                for (double y : {mapY(drawn.line, station.low), mapY(drawn.line, station.high)}) {
                     if (std::isfinite(y) && (!settings_.yLog || y > 0.0)) {
                         least = std::min(least, y);
                         most = std::max(most, y);
@@ -1155,17 +1291,20 @@ std::optional<Span> Figure::shapeYWithin(int position, double low, double high) 
             const std::size_t n =
                 bins->edges.empty() ? 0 : std::min(bins->counts.size(), bins->edges.size() - 1);
             for (std::size_t i = 0; i < n; ++i) {
-                const double y = bins->counts[i];
-                if (bins->edges[i + 1] >= low && bins->edges[i] <= high && std::isfinite(y) &&
+                const double y = mapY(drawn.line, bins->counts[i]);
+                const double a = mapX(drawn.line, bins->edges[i]);
+                const double b = mapX(drawn.line, bins->edges[i + 1]);
+                if (std::max(a, b) >= low && std::min(a, b) <= high && std::isfinite(y) &&
                     (!settings_.yLog || y > 0.0)) {
                     least = std::min(least, y);
                     most = std::max(most, y);
                 }
             }
-            // Its bars rise from zero.
+            // Its bars rise from zero, drawn where the transform puts it.
             if (!settings_.yLog && most >= least) {
-                least = std::min(least, 0.0);
-                most = std::max(most, 0.0);
+                const double zero = mapY(drawn.line, 0.0);
+                least = std::min(least, zero);
+                most = std::max(most, zero);
             }
         }
     }
@@ -1173,12 +1312,23 @@ std::optional<Span> Figure::shapeYWithin(int position, double low, double high) 
         // Every row's node, wherever a column of tiles is in the window: a map
         // spans its nodes (Plot::setGrid says why).
         if (const std::optional<GridValues> grid = source().drawGrid(drawn.line)) {
-            const GridEdges across = gridEdges(grid->x, settings_.xLog);
-            const GridEdges up = gridEdges(grid->y, settings_.yLog);
+            std::vector<double> xs(grid->x.begin(), grid->x.end());
+            std::vector<double> ys(grid->y.begin(), grid->y.end());
+            for (double& x : xs) {
+                x = mapX(drawn.line, x);
+            }
+            for (double& y : ys) {
+                y = mapY(drawn.line, y);
+            }
+            const GridEdges across = gridEdges(xs, settings_.xLog);
+            const GridEdges up = gridEdges(ys, settings_.yLog);
             if (!across.edges.empty() && !up.edges.empty() && across.edges.back() >= low &&
                 across.edges.front() <= high) {
-                least = grid->y[up.first];
-                most = grid->y.back();
+                least = ys[up.first];
+                most = ys.back();
+                if (least > most) {
+                    std::swap(least, most);
+                }
             }
         }
     }

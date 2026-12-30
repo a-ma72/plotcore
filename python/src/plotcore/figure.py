@@ -807,6 +807,13 @@ class Figure:
         array = _array(times)
         _check(_lib.plotcore_set_line_time(self._handle, line, _pointer(array), array.size))
 
+    def set_line_transform(self, line: int, x_factor: float, x_offset: float, y_factor: float,
+                           y_offset: float) -> None:
+        """Drawn x = x * x_factor + x_offset, drawn y = y * y_factor + y_offset.
+        The axis window stays. x_factor of 0 is refused."""
+        _check(_lib.plotcore_set_line_transform(self._handle, line, float(x_factor),
+                                                float(x_offset), float(y_factor), float(y_offset)))
+
     def set_line_index_axis(self, line: int, start: float, step: float) -> None:
         """A line's own index axis, x = start + i * step, which beats the
         shared time base and index axis and costs nothing. A line's own time,

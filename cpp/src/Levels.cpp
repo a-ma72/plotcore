@@ -696,7 +696,7 @@ void ZoomFocus::set(double atX, double factor)
 
 double ColumnGrid::edge(long long k) const
 {
-    const double at = static_cast<double>(k) * perColumn;
+    const double at = origin + static_cast<double>(k) * perColumn;
     return logarithmic ? std::pow(base, at) : at;
 }
 
@@ -867,6 +867,7 @@ void carriedColumns(const ColumnGrid& from, std::span<const unsigned char> answe
     }
     for (std::size_t c = 0; c < out.size(); ++c) {
         const double middle =
+            to.origin +
             (static_cast<double>(to.first) + static_cast<double>(c) + 0.5) * to.perColumn;
         const long long at = from.columnAt(middle);
         if (at >= 0 && static_cast<std::size_t>(at) < answers.size()) {

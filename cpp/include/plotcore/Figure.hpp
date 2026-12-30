@@ -561,6 +561,10 @@ struct LineSettings
     /// ...and left at its whole extent whatever the zoom.
     bool axisFixed = false;
     std::string axisLabel;
+    /// Side axes that share a number above nought share one window, one
+    /// column and one name. Nought with `ownAxis` is the older axis of this
+    /// line alone; nought without it is the common axis.
+    int axisGroup = 0;
     /// On an x axis of its own, as `ownAxis` is of y: what the line alone
     /// spans, on the scale of the figure's x, zoomed by the common axis's
     /// share and numbered in the line's colour under the pane. For lines that
@@ -576,6 +580,14 @@ struct LineSettings
     /// axis's positions, decades on a logarithmic one.
     double scale = 1.0;
     double shift = 0.0;
+    /// Drawn x is `x * xFactor + xOffset`, and drawn y is
+    /// `y * yFactor + yOffset`. The axis window stays, so the curve moves
+    /// against its ticks. Scale and shift still move the window. Defaults
+    /// leave the values as they are; `xFactor` of nought is refused.
+    double xFactor = 1.0;
+    double xOffset = 0.0;
+    double yFactor = 1.0;
+    double yOffset = 0.0;
     /// How wide it is drawn, in pane pixels: the style's lineWidth when
     /// nought. Doubled while it is highlighted, as the style's is.
     double width = 0.0;
@@ -1041,8 +1053,12 @@ struct Reading
 /// fraction for as long as the frame was QML it could ask.
 struct SceneAxis
 {
-    /// The line this is the axis of, or -1 for a common one.
+    /// The line this is the axis of, or -1 for a common one. A shared side
+    /// axis names the first line drawn on it.
     int line = -1;
+    /// The shared side axis this is, or nought for a common axis and for a
+    /// line's own axis that no other line shares.
+    int group = 0;
     /// Whether that is the line's x axis rather than its y.
     bool ofX = false;
     /// What it runs between, and on which scale.
@@ -1275,6 +1291,10 @@ public:
     /// One line's settings; a line that has none yet gets the defaults.
     [[nodiscard]] LineSettings lineSettings(int line) const;
     void setLineSettings(int line, const LineSettings& settings);
+    /// The four values a line's drawn x and y are made of: `value * factor +
+    /// offset` on each axis. One command, so a host sets them together.
+    /// `xFactor` of nought is refused and the line is left as it was.
+    void setLineTransform(int line, double xFactor, double xOffset, double yFactor, double yOffset);
 
     [[nodiscard]] const FigureStyle& style() const { return style_; }
     void setStyle(const FigureStyle& style);
@@ -1311,6 +1331,14 @@ public:
     void hover(double px, double py);
     void leave();
     void resetView();
+    /// Moves the window of one y axis by `pixels` down the pane, and no other
+    /// axis. Group nought is the common axis; a side axis then keeps the
+    /// window the drag left until resetView.
+    void panYAxis(int group, double pixels);
+    /// Moves every line along x by `pixels` across the pane.
+    void panXAxis(double pixels);
+    /// Scales every line of the y axis about the value under `py`.
+    void scaleYAxis(int group, double py, double factor);
     /// The window named in values -- the viewer's four boxes -- clipped to
     /// what the axes can draw.
     void setViewRange(double x0, double x1, double y0, double y1);
@@ -1485,6 +1513,11 @@ private:
     /// line's still is.
     [[nodiscard]] bool commonLine(int position) const;
     [[nodiscard]] bool spansCommon(int position) const;
+    /// The side axis the line is drawn against: its group, a negative key of
+    /// its own when it asked for an axis alone, or nought on the common axis.
+    [[nodiscard]] int axisKeyOf(int line) const;
+    [[nodiscard]] std::vector<int> linesOnAxis(int group) const;
+    void holdSideAxes();
     /// The window the line drawn at `position` is drawn in; with `always`, the
     /// one it would have if it were moved by nothing, which for a line on the
     /// common axis is that axis's view.
@@ -1680,6 +1713,15 @@ private:
     std::optional<bool> commonX_;
     FigureSettings settings_;
     std::vector<LineSettings> lines_;
+    /// A side axis the reader has dragged: the share of its home window it
+    /// shows, held until the view is reset.
+    struct AxisHold
+    {
+        bool held = false;
+        double bottom = 0.0;
+        double top = 1.0;
+    };
+    std::map<int, AxisHold> axisHolds_;
     /// What each line's columns last answered, by the line's number: see
     /// filledColumns. Renumbered as a line is removed, and forgotten with the
     /// lines and with the source, as pointMemory_ is.
@@ -1764,6 +1806,29 @@ private:
     /// kept for one that leaves them out (SceneRequest::linesHeld).
     struct HeldLines;
     std::unique_ptr<HeldLines> heldLines_;
+    /// Copies of drawn values with the line's factor and offset applied.
+    /// Held lines point into these until the next frame that draws the lines
+    /// again.
+    struct TransformCopy
+    {
+        std::vector<double> values;
+        std::vector<double> xs;
+        std::vector<double> axis;
+        std::vector<double> closer;
+    };
+    mutable std::vector<TransformCopy> transformCopies_;
+    [[nodiscard]] double mapX(int line, double x) const;
+    [[nodiscard]] double mapY(int line, double y) const;
+    [[nodiscard]] double unmapX(int line, double x) const;
+    [[nodiscard]] double unmapY(int line, double y) const;
+    [[nodiscard]] bool identityX(int line) const;
+    [[nodiscard]] bool identityY(int line) const;
+    [[nodiscard]] Span unmapXSpan(int line, double low, double high) const;
+    void applyLineTransform(int position, int line, PlotLine& drawn, PlotAxis& axis) const;
+    void applyLineTransform(int line, PlotLine& drawn, PlotAxis& axis, TransformCopy& copy) const;
+    /// The display grid inverse-mapped through the line's x transform, for a
+    /// source that folds in the data's x. Nothing when that is no ColumnGrid.
+    [[nodiscard]] std::optional<ColumnGrid> dataGridOf(int line, const ColumnGrid& display) const;
 };
 
 } // namespace plotcore

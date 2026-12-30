@@ -12,6 +12,7 @@
 #include "plotcore/Parallel.hpp"
 #include "plotcore/Projection.hpp"
 #include "plotcore/Scatter.hpp"
+#include "plotcore/TimeBase.hpp"
 
 #include <algorithm>
 #include <array>
@@ -297,7 +298,7 @@ void strokeAround(const ColumnGrid& grid, std::span<const unsigned char> dense,
 Point onColumns(const Point& point, const ColumnGrid& grid, int margin, const PlotView& view,
                 const AxisMapping& xMap, double ratio)
 {
-    const double column = axisPositionOf(point, view, xMap) / grid.perColumn -
+    const double column = (axisPositionOf(point, view, xMap) - grid.origin) / grid.perColumn -
                           static_cast<double>(grid.first + margin);
     return {column / ratio, point.y()};
 }
@@ -532,6 +533,13 @@ void Figure::setLineSettings(int line, const LineSettings& settings)
     clean.width = within(clean.width, 0.0, kHeaviest, 0.0);
     clean.markerSize = within(clean.markerSize, 0.0, kHeaviest, 0.0);
     clean.shift = within(clean.shift, -kFarthest, kFarthest, 0.0);
+    clean.xFactor = within(clean.xFactor, -kFarthest, kFarthest, 1.0);
+    if (clean.xFactor == 0.0) {
+        clean.xFactor = 1.0;
+    }
+    clean.xOffset = within(clean.xOffset, -kFarthest, kFarthest, 0.0);
+    clean.yFactor = within(clean.yFactor, -kFarthest, kFarthest, 1.0);
+    clean.yOffset = within(clean.yOffset, -kFarthest, kFarthest, 0.0);
     for (std::size_t i = 0; i < clean.valueColours.size(); ++i) {
         const double value = clean.valueColours[i].value;
         if (!std::isfinite(value) || (i > 0 && !(value > clean.valueColours[i - 1].value))) {
@@ -541,6 +549,21 @@ void Figure::setLineSettings(int line, const LineSettings& settings)
     }
     clean.casingWidth = within(clean.casingWidth, 0.0, kHeaviest, 0.0);
     lines_[static_cast<std::size_t>(line)] = clean;
+}
+
+void Figure::setLineTransform(int line, double xFactor, double xOffset, double yFactor,
+                              double yOffset)
+{
+    if (line < 0 || !(xFactor != 0.0) || !std::isfinite(xFactor) || !std::isfinite(xOffset) ||
+        !std::isfinite(yFactor) || !std::isfinite(yOffset)) {
+        return;
+    }
+    LineSettings settings = lineSettings(line);
+    settings.xFactor = xFactor;
+    settings.xOffset = xOffset;
+    settings.yFactor = yFactor;
+    settings.yOffset = yOffset;
+    setLineSettings(line, settings);
 }
 
 void Figure::setSettings(const FigureSettings& settings)
@@ -630,6 +653,8 @@ void Figure::resetView()
 {
     touched();
     camera_.reset();
+    axisHolds_.clear();
+    // The four values belong to the curve, not to the view.
     // The whole of every line, which is where nothing is heading.
     source().clearFocus();
 }
@@ -687,14 +712,16 @@ void Figure::setXView(double x0, double x1)
         }
         const auto [low, high] = drawn_[k].ownX ? xWindowOf(static_cast<int>(k)) : common;
         const int index = drawn_[k].line;
+        const Span dataX = unmapXSpan(index, low, high);
         if (drawn_[k].kind == LineKind::Points) {
             const PointTree* tree = lines.drawPoints(index, settings_.xLog, settings_.yLog);
             double from = 0.0;
             double to = 0.0;
-            if (tree != nullptr && yRangeWithin(*tree, pointPosition(low, settings_.xLog),
-                                                pointPosition(high, settings_.xLog), from, to)) {
-                take(settings_.yLog ? std::pow(10.0, from) : from);
-                take(settings_.yLog ? std::pow(10.0, to) : to);
+            if (tree != nullptr &&
+                yRangeWithin(*tree, pointPosition(dataX.low, settings_.xLog),
+                             pointPosition(dataX.high, settings_.xLog), from, to)) {
+                take(mapY(index, settings_.yLog ? std::pow(10.0, from) : from));
+                take(mapY(index, settings_.yLog ? std::pow(10.0, to) : to));
             }
             continue;
         }
@@ -705,8 +732,10 @@ void Figure::setXView(double x0, double x1)
             }
             continue;
         }
-        const PlotLine line = lines.drawLine(index);
-        const PlotAxis axis = lines.drawAxis(index);
+        PlotLine line = lines.drawLine(index);
+        PlotAxis axis = lines.drawAxis(index);
+        TransformCopy copy;
+        applyLineTransform(index, line, axis, copy);
         const bool steps = lineSettings(index).steps;
         double before = std::numeric_limits<double>::quiet_NaN();
         for (long long i = 0; i < line.count; ++i) {
@@ -813,6 +842,7 @@ void Figure::clear()
     banding_ = false;
     dragLine_ = -1;
     camera_.reset();
+    axisHolds_.clear();
 }
 
 int Figure::positionOf(int line) const
@@ -825,6 +855,30 @@ int Figure::positionOf(int line) const
     return -1;
 }
 
+int Figure::axisKeyOf(int line) const
+{
+    const LineSettings own = lineSettings(line);
+    if (own.axisGroup > 0) {
+        return own.axisGroup;
+    }
+    if (own.ownAxis) {
+        return -line - 1;
+    }
+    return 0;
+}
+
+std::vector<int> Figure::linesOnAxis(int group) const
+{
+    std::vector<int> found;
+    for (const Drawn& line : drawn_) {
+        const int key = axisKeyOf(line.line);
+        if (group == 0 ? key == 0 : lineSettings(line.line).axisGroup == group) {
+            found.push_back(line.line);
+        }
+    }
+    return found;
+}
+
 bool Figure::commonLine(int position) const
 {
     // A line on an axis of its own needs a second line to be beside: the
@@ -833,7 +887,8 @@ bool Figure::commonLine(int position) const
         return true;
     }
     const LineSettings own = lineSettings(drawn_[static_cast<std::size_t>(position)].line);
-    return !(own.ownAxis || settings_.stacked || own.scale != 1.0 || own.shift != 0.0);
+    return !(axisKeyOf(drawn_[static_cast<std::size_t>(position)].line) != 0 || settings_.stacked ||
+             own.scale != 1.0 || own.shift != 0.0);
 }
 
 bool Figure::spansCommon(int position) const
@@ -845,8 +900,7 @@ bool Figure::spansCommon(int position) const
     if (drawn_.size() < 2) {
         return true;
     }
-    return !(lineSettings(drawn_[static_cast<std::size_t>(position)].line).ownAxis ||
-             settings_.stacked);
+    return !(axisKeyOf(drawn_[static_cast<std::size_t>(position)].line) != 0 || settings_.stacked);
 }
 
 void Figure::refresh()
@@ -1040,20 +1094,31 @@ Span Figure::xWindowOf(int position) const
     const Span whole = xBounds(held.low, held.high, line.xPositive, log, base);
     const double from = axisPosition(whole.low, log, base);
     const double span = axisPosition(whole.high, log, base) - from;
-    const Span window{
-        axisValue(from + fractionOfWhole(camera_.x, camera_.viewMinX()) * span, log, base),
-        axisValue(from + fractionOfWhole(camera_.x, camera_.viewMaxX()) * span, log, base)};
+    Span data{axisValue(from + fractionOfWhole(camera_.x, camera_.viewMinX()) * span, log, base),
+              axisValue(from + fractionOfWhole(camera_.x, camera_.viewMaxX()) * span, log, base)};
     // As CameraAxis::window has it: a share too small for the doubles there.
-    return window.high > window.low && std::isfinite(window.high - window.low) ? window : whole;
+    if (!(data.high > data.low && std::isfinite(data.high - data.low))) {
+        data = whole;
+    }
+    const double a = mapX(line.line, data.low);
+    const double b = mapX(line.line, data.high);
+    return Span{std::min(a, b), std::max(a, b)};
 }
 
 void Figure::tellView()
 {
     source().setView(camera_.viewMinX(), camera_.viewMaxX(), settings_.xLog);
     for (std::size_t k = 0; k < drawn_.size(); ++k) {
+        const int line = drawn_[k].line;
         if (drawn_[k].ownX) {
             const Span window = xWindowOf(static_cast<int>(k));
-            source().setLineView(drawn_[k].line, window.low, window.high);
+            const Span data = unmapXSpan(line, window.low, window.high);
+            source().setLineView(line, data.low, data.high);
+        }
+        else if (!identityX(line)) {
+            // The source folds in the data's x; the pane shows the drawn x.
+            const Span data = unmapXSpan(line, camera_.viewMinX(), camera_.viewMaxX());
+            source().setLineView(line, data.low, data.high);
         }
     }
 }
@@ -1094,11 +1159,27 @@ Figure::LineWindow Figure::windowOf(int position, bool always) const
 
     double low = 0.0;
     double high = 1.0;
-    if (own.ownAxis && !settings_.stacked) {
+    if ((own.ownAxis || own.axisGroup > 0) && !settings_.stacked) {
         // The line alone, and linear: the axis it would have if it were the
-        // only one on the plot.
-        const Span whole =
-            extent.finite ? padded(extent.minimum, extent.maximum, false, 10.0) : Span{0.0, 1.0};
+        // only one on the plot. Lines of one group share the union of their
+        // extents, so they are read against the same numbers.
+        double minimum = extent.minimum;
+        double maximum = extent.maximum;
+        bool finite = extent.finite;
+        if (own.axisGroup > 0) {
+            minimum = kInfinity;
+            maximum = -kInfinity;
+            finite = false;
+            for (const Drawn& other : drawn_) {
+                if (lineSettings(other.line).axisGroup != own.axisGroup || !other.extent.finite) {
+                    continue;
+                }
+                minimum = std::min(minimum, other.extent.minimum);
+                maximum = std::max(maximum, other.extent.maximum);
+                finite = true;
+            }
+        }
+        const Span whole = finite ? padded(minimum, maximum, false, 10.0) : Span{0.0, 1.0};
         window.logarithmic = false;
         low = whole.low;
         high = whole.high;
@@ -1141,10 +1222,17 @@ Figure::LineWindow Figure::windowOf(int position, bool always) const
     const double homeLow = centre - half + own.shift;
     const double homeSpan = 2.0 * half;
     window.fixed = own.axisFixed;
-    const double bottom = window.fixed ? 0.0 : commonFraction(camera_.viewMinY());
-    const double top = window.fixed ? 1.0 : commonFraction(camera_.viewMaxY());
+    double bottom = window.fixed ? 0.0 : commonFraction(camera_.viewMinY());
+    double top = window.fixed ? 1.0 : commonFraction(camera_.viewMaxY());
+    const int key = axisKeyOf(drawnLine.line);
+    if (!window.fixed && key != 0) {
+        if (const auto held = axisHolds_.find(key); held != axisHolds_.end() && held->second.held) {
+            bottom = held->second.bottom;
+            top = held->second.top;
+        }
+    }
     window.own = true;
-    window.axis = own.ownAxis || settings_.stacked;
+    window.axis = own.ownAxis || own.axisGroup > 0 || settings_.stacked;
     window.low = axisValue(homeLow + bottom * homeSpan, log, base);
     window.high = axisValue(homeLow + top * homeSpan, log, base);
     if (!(window.high > window.low) || !std::isfinite(window.high - window.low)) {
@@ -1306,14 +1394,27 @@ Figure::Layout Figure::layout() const
     // The side axes: every line drawn on a window of its own -- outside the
     // pane, so not in a bare frame.
     const auto count = full ? static_cast<int>(drawn_.size()) : 0;
+    const Chrome sideChrome = chromeFor(settings_.dark, settings_.paper);
     for (int k = 0; k < count; ++k) {
         const LineWindow window = windowOf(k);
         if (!window.own || !window.axis) {
             continue;
         }
         const int line = drawn_[static_cast<std::size_t>(k)].line;
+        const int key = axisKeyOf(line);
+        const bool shared = lineSettings(line).axisGroup > 0;
+        if (shared) {
+            bool seen = false;
+            for (const Layout::Side& side : lay.sides) {
+                seen = seen || side.group == lineSettings(line).axisGroup;
+            }
+            if (seen) {
+                continue;
+            }
+        }
         Layout::Side side;
         side.line = line;
+        side.group = shared ? lineSettings(line).axisGroup : 0;
         side.window = Span{window.low, window.high};
         side.logarithmic = window.logarithmic;
         side.base = camera_.y.base;
@@ -1322,6 +1423,20 @@ Figure::Layout Figure::layout() const
         side.label = own.axisLabel;
         side.bar = own.valueBar && !own.valueColours.empty() && !flipped;
         side.rule = side.bar ? s.valueBarWidth : s.accentWidth;
+        if (shared) {
+            for (int other = 0; other < count; ++other) {
+                const int otherLine = drawn_[static_cast<std::size_t>(other)].line;
+                if (axisKeyOf(otherLine) != key) {
+                    continue;
+                }
+                if (lineColour(otherLine, other) != side.colour) {
+                    side.colour = sideChrome.ink;
+                }
+                if (side.label.empty()) {
+                    side.label = lineSettings(otherLine).axisLabel;
+                }
+            }
+        }
         lay.sides.push_back(side);
     }
     for (int k = 0; k < count; ++k) {
@@ -1796,9 +1911,31 @@ bool Figure::barsOf(int index, const PlotLine& line, const PlotView& view, LineB
     grid->partial = adaptive;
 
     const LineSource& lines = source();
-    const DrawnColumns folded = lines.drawColumns(index, *grid);
+    const std::optional<ColumnGrid> foldedOn = dataGridOf(index, *grid);
+    if (!foldedOn.has_value()) {
+        return false;
+    }
+    const DrawnColumns folded = lines.drawColumns(index, *foldedOn);
     if (folded.lows == nullptr || folded.highs == nullptr || folded.count != grid->count) {
         return false;
+    }
+    std::vector<double> mappedLows;
+    std::vector<double> mappedHighs;
+    const double* lows = folded.lows;
+    const double* highs = folded.highs;
+    if (!identityY(index)) {
+        const auto columns = static_cast<std::size_t>(folded.count);
+        mappedLows.assign(folded.lows, folded.lows + columns);
+        mappedHighs.assign(folded.highs, folded.highs + columns);
+        const bool flip = lineSettings(index).yFactor < 0.0;
+        for (std::size_t c = 0; c < columns; ++c) {
+            const double low = mapY(index, mappedLows[c]);
+            const double high = mapY(index, mappedHighs[c]);
+            mappedLows[c] = flip ? high : low;
+            mappedHighs[c] = flip ? low : high;
+        }
+        lows = mappedLows.data();
+        highs = mappedHighs.data();
     }
 
     // Where each column's extremes are, down the pane, or NaN for no bar. On a
@@ -1812,11 +1949,11 @@ bool Figure::barsOf(int index, const PlotLine& line, const PlotView& view, LineB
     std::vector<double> tops(columns, nothing);
     std::vector<double> bottoms(columns, nothing);
     for (std::size_t c = 0; c < columns; ++c) {
-        const double high = folded.highs[c];
+        const double high = highs[c];
         if (!yMap.draws(high)) {
             continue;
         }
-        const double low = yMap.draws(folded.lows[c]) ? folded.lows[c] : high;
+        const double low = yMap.draws(lows[c]) ? lows[c] : high;
         tops[c] = h - yMap.fractionOf(high) * h;
         bottoms[c] = h - yMap.fractionOf(low) * h;
     }
@@ -2104,13 +2241,37 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
     frame.xHigh = xMap.high + reach * frame.cellX;
     frame.yLow = yMap.low - reach * frame.cellY;
     frame.yHigh = yMap.high + reach * frame.cellY;
+    const bool moved = !identityX(index) || !identityY(index);
+    if (moved) {
+        // The tree is in the data's units; the pane shows the drawn ones.
+        const auto dataPos = [&](double display, bool logarithmic, bool alongX) {
+            const double value = logarithmic ? std::pow(10.0, display) : display;
+            const double data = alongX ? unmapX(index, value) : unmapY(index, value);
+            return pointPosition(data, logarithmic);
+        };
+        const double x0 = dataPos(frame.xLow, view.xLog, true);
+        const double x1 = dataPos(frame.xHigh, view.xLog, true);
+        const double y0 = dataPos(frame.yLow, view.yLog, false);
+        const double y1 = dataPos(frame.yHigh, view.yLog, false);
+        frame.xLow = std::min(x0, x1);
+        frame.xHigh = std::max(x0, x1);
+        frame.yLow = std::min(y0, y1);
+        frame.yHigh = std::max(y0, y1);
+        if (!view.xLog) {
+            frame.cellX = columns->perColumn / std::abs(lineSettings(index).xFactor);
+        }
+        if (!view.yLog && lineSettings(index).yFactor != 0.0) {
+            frame.cellY = rows->perColumn / std::abs(lineSettings(index).yFactor);
+        }
+    }
     const PointSelection* chosen = selectionOf(index, *tree);
     std::vector<std::uint32_t> slots;
     PointWalk walked;
     // The pane's frames remember what they knew whole, for the next pan; a
     // picture's grid is its own, and neither takes from them nor leaves them.
+    // A transformed scatter's cells are not the pane's, so nothing is kept.
     drawnPoints(*tree, chosen, frame, pointScratch_, slots, &walked,
-                request.picture ? nullptr : &pointMemory_[index], selectionVersion_);
+                request.picture || moved ? nullptr : &pointMemory_[index], selectionVersion_);
     pointsWalked_.nodes += walked.nodes;
     pointsWalked_.points += walked.points;
     pointsWalked_.candidates += walked.candidates;
@@ -2166,8 +2327,8 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
     std::vector<Point> centres(slots.size());
     eachOf(slots.size(), [&](std::size_t k) {
         const std::uint32_t slot = slots[k];
-        Point at(xMap.fractionOf(tree->x[slot]) * view.width,
-                 view.height - yMap.fractionOf(tree->y[slot]) * view.height);
+        Point at(xMap.fractionOf(mapX(index, tree->x[slot])) * view.width,
+                 view.height - yMap.fractionOf(mapY(index, tree->y[slot])) * view.height);
         if (pane.transposed) {
             at = transposedPoint(at, pane);
         }
@@ -2234,7 +2395,8 @@ void Figure::drawScatter(int position, const PlotView& upright, const PlotView& 
         if (want.values) {
             out.markerValues.reserve(slots.size());
             for (const std::uint32_t slot : slots) {
-                out.markerValues.emplace_back(tree->x[slot], tree->y[slot]);
+                out.markerValues.emplace_back(mapX(index, tree->x[slot]),
+                                              mapY(index, tree->y[slot]));
             }
         }
         return;
@@ -2316,9 +2478,36 @@ std::optional<PointPick> Figure::pickAt(int position, const PlotView& pane, doub
     window.xHigh = xMap.high;
     window.yLow = yMap.low;
     window.yHigh = yMap.high;
-    return pickPoint(*tree, selectionOf(index, *tree), x, y, view.width / spanX,
-                     view.height / spanY, markerOf(index, source().series(index)).reach(), reach,
-                     &window);
+    double pickX = x;
+    double pickY = y;
+    double perX = view.width / spanX;
+    double perY = view.height / spanY;
+    if (!identityX(index) || !identityY(index)) {
+        const double displayX = view.xLog ? std::pow(10.0, x) : x;
+        const double displayY = view.yLog ? std::pow(10.0, y) : y;
+        pickX = pointPosition(unmapX(index, displayX), view.xLog);
+        pickY = pointPosition(unmapY(index, displayY), view.yLog);
+        const double x0 = pointPosition(
+            unmapX(index, view.xLog ? std::pow(10.0, xMap.low) : xMap.low), view.xLog);
+        const double x1 = pointPosition(
+            unmapX(index, view.xLog ? std::pow(10.0, xMap.high) : xMap.high), view.xLog);
+        const double y0 = pointPosition(
+            unmapY(index, view.yLog ? std::pow(10.0, yMap.low) : yMap.low), view.yLog);
+        const double y1 = pointPosition(
+            unmapY(index, view.yLog ? std::pow(10.0, yMap.high) : yMap.high), view.yLog);
+        window.xLow = std::min(x0, x1);
+        window.xHigh = std::max(x0, x1);
+        window.yLow = std::min(y0, y1);
+        window.yHigh = std::max(y0, y1);
+        if (window.xHigh > window.xLow) {
+            perX = view.width / (window.xHigh - window.xLow);
+        }
+        if (window.yHigh > window.yLow) {
+            perY = view.height / (window.yHigh - window.yLow);
+        }
+    }
+    return pickPoint(*tree, selectionOf(index, *tree), pickX, pickY, perX, perY,
+                     markerOf(index, source().series(index)).reach(), reach, &window);
 }
 
 std::vector<long long> Figure::selection(int line) const
@@ -2468,7 +2657,22 @@ std::vector<std::pair<int, std::vector<std::uint64_t>>> Figure::bandPoints(Point
             return yMap.low + (1.0 - y / view.height) * (yMap.high - yMap.low);
         };
         std::vector<std::uint64_t> bits(static_cast<std::size_t>((tree->size() + 63) / 64), 0);
-        if (pointsInside(*tree, alongX(p.x()), alongX(q.x()), upY(p.y()), upY(q.y()), bits) > 0) {
+        double x0 = alongX(p.x());
+        double x1 = alongX(q.x());
+        double y0 = upY(p.y());
+        double y1 = upY(q.y());
+        if (!identityX(index) || !identityY(index)) {
+            const auto dataPos = [&](double display, bool logarithmic, bool along) {
+                const double value = logarithmic ? std::pow(10.0, display) : display;
+                return pointPosition(along ? unmapX(index, value) : unmapY(index, value),
+                                     logarithmic);
+            };
+            x0 = dataPos(alongX(p.x()), view.xLog, true);
+            x1 = dataPos(alongX(q.x()), view.xLog, true);
+            y0 = dataPos(upY(p.y()), view.yLog, false);
+            y1 = dataPos(upY(q.y()), view.yLog, false);
+        }
+        if (pointsInside(*tree, x0, x1, y0, y1, bits) > 0) {
             held.emplace_back(index, std::move(bits));
         }
     }
@@ -2764,7 +2968,8 @@ void Figure::drawStroke(int position, const PlotView& upright, const PlotView& p
     }
     const LineWindow window = windowOf(position);
     drawnIn(line, window);
-    const PlotAxis axis = source().drawAxis(index);
+    PlotAxis axis = source().drawAxis(index);
+    applyLineTransform(position, index, line, axis);
     out.line = line;
     out.axis = axis;
     out.window = window;
@@ -2826,6 +3031,12 @@ void Figure::drawStroke(int position, const PlotView& upright, const PlotView& p
         std::vector<unsigned char> cut(points.size(), stretches.empty() ? 1 : 0);
         if (!stretches.empty()) {
             std::vector<Span> sorted = stretches;
+            for (Span& span : sorted) {
+                const double a = mapX(index, span.low);
+                const double b = mapX(index, span.high);
+                span.low = std::min(a, b);
+                span.high = std::max(a, b);
+            }
             std::sort(sorted.begin(), sorted.end(),
                       [](const Span& p, const Span& q) { return p.low < q.low; });
             // The stretch a point's x is in, or none.
@@ -3157,6 +3368,10 @@ Scene Figure::compose(const SceneRequest& request)
     else {
         ++linesDrawn_;
     }
+    if (!reused) {
+        transformCopies_.clear();
+        transformCopies_.resize(drawn_.size());
+    }
     std::vector<DrawnStroke> strokes;
     if (!reused) {
         drawStrokes(upright, pane, lay, request, strokes);
@@ -3366,6 +3581,11 @@ Scene Figure::compose(const SceneRequest& request)
     };
     scene.xAxis = commonAxis(cx, lay.xTicks);
     scene.yAxis = commonAxis(cy, lay.yTicks);
+    scene.yAxis.box = settings_.flipped ? PaneRect{a.x, a.y + a.height, a.width, lay.footHeight}
+                                        : PaneRect{lay.sideWidth, a.y, lay.commonWidth, a.height};
+    scene.xAxis.box = settings_.flipped
+                          ? PaneRect{0.0, a.y, lay.sideWidth + lay.commonWidth, a.height}
+                          : PaneRect{a.x, a.y + a.height, a.width, lay.footHeight};
     scene.xAxis.grid = gridAt(settings_.grid, xGrid, lay.xTicks.values, cx.viewLow(), cx.viewHigh(),
                               cx.logarithmic, cx.base);
     scene.yAxis.grid = gridAt(settings_.grid, yGrid, lay.yTicks.values, cy.viewLow(), cy.viewHigh(),
@@ -3660,6 +3880,7 @@ Scene Figure::compose(const SceneRequest& request)
         const bool row = side.ofX != settings_.flipped;
         SceneAxis own;
         own.line = side.line;
+        own.group = side.group;
         own.ofX = side.ofX;
         own.window = side.window;
         own.logarithmic = side.logarithmic;
@@ -3829,10 +4050,11 @@ Scene Figure::compose(const SceneRequest& request)
                         bestDistance = distance;
                         const std::uint32_t slot = pick->slot;
                         const Point at =
-                            placeOn(static_cast<int>(k), pane, tree->x[slot], tree->y[slot]);
+                            placeOn(static_cast<int>(k), pane, mapX(drawn_[k].line, tree->x[slot]),
+                                    mapY(drawn_[k].line, tree->y[slot]));
                         taken = Taken{static_cast<int>(k),
-                                      tree->x[slot],
-                                      tree->y[slot],
+                                      mapX(drawn_[k].line, tree->x[slot]),
+                                      mapY(drawn_[k].line, tree->y[slot]),
                                       at.x(),
                                       at.y(),
                                       tree->element[slot],
@@ -4248,7 +4470,8 @@ Scene Figure::compose(const SceneRequest& request)
         const std::optional<Point> sample =
             k >= 0 ? source().sampleAt(settings_.focusLine, settings_.focusElement) : std::nullopt;
         if (sample) {
-            const Point at = placeOn(k, pane, sample->x(), sample->y());
+            const Point at = placeOn(k, pane, mapX(settings_.focusLine, sample->x()),
+                                     mapY(settings_.focusLine, sample->y()));
             const Point centre(at.x() + a.x, at.y() + a.y);
             if (std::abs(centre.x()) <= kFarMark && std::abs(centre.y()) <= kFarMark) {
                 const bool points = drawn_[static_cast<std::size_t>(k)].kind == LineKind::Points;
@@ -4813,8 +5036,8 @@ std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool p
             if (pick->covers || (!covered && distance <= bestDistance)) {
                 covered = covered || pick->covers;
                 bestDistance = distance;
-                best = Picked{index, tree->element[pick->slot], tree->x[pick->slot],
-                              tree->y[pick->slot]};
+                best = Picked{index, tree->element[pick->slot], mapX(index, tree->x[pick->slot]),
+                              mapY(index, tree->y[pick->slot])};
             }
             continue;
         }
@@ -4837,7 +5060,9 @@ std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool p
         PlotLine line = source().drawLine(index);
         const LineWindow window = windowOf(static_cast<int>(k));
         drawnIn(line, window);
-        const PlotAxis axis = source().drawAxis(index);
+        PlotAxis axis = source().drawAxis(index);
+        TransformCopy copy;
+        applyLineTransform(index, line, axis, copy);
         const std::optional<NearestSample> found = nearestSample(
             std::span<const PlotLine>(&line, 1), std::span<const PlotAxis>(&axis, 1), pane, x, y);
         if (!found.has_value()) {
@@ -4914,6 +5139,127 @@ void Figure::shiftLine(int line, double pixels)
     // a flipped one, right moves it right.
     held.shift = within(held.shift + (settings_.flipped ? -pixels : pixels) / extent * span,
                         -kFarthest, kFarthest, 0.0);
+}
+
+void Figure::holdSideAxes()
+{
+    for (const Drawn& line : drawn_) {
+        const int key = axisKeyOf(line.line);
+        if (key == 0) {
+            continue;
+        }
+        AxisHold& hold = axisHolds_[key];
+        if (hold.held) {
+            continue;
+        }
+        const LineSettings own = lineSettings(line.line);
+        hold.held = true;
+        hold.bottom = own.axisFixed ? 0.0 : commonFraction(camera_.viewMinY());
+        hold.top = own.axisFixed ? 1.0 : commonFraction(camera_.viewMaxY());
+    }
+}
+
+void Figure::panYAxis(int group, double pixels)
+{
+    if (!std::isfinite(pixels)) {
+        return;
+    }
+    touched();
+    refresh();
+    camera_.area = layout().area;
+    if (group == 0) {
+        holdSideAxes();
+        camera_.panBy(0.0, pixels);
+        source().clearFocus();
+        return;
+    }
+    const std::vector<int> members = linesOnAxis(group);
+    if (members.empty()) {
+        return;
+    }
+    const int key = axisKeyOf(members.front());
+    AxisHold& hold = axisHolds_[key];
+    if (!hold.held) {
+        const LineSettings own = lineSettings(members.front());
+        hold.held = true;
+        hold.bottom = own.axisFixed ? 0.0 : commonFraction(camera_.viewMinY());
+        hold.top = own.axisFixed ? 1.0 : commonFraction(camera_.viewMaxY());
+    }
+    const double extent = settings_.flipped ? camera_.area.width : camera_.area.height;
+    if (!(extent > 0.0) || !(hold.top > hold.bottom)) {
+        return;
+    }
+    const double delta = pixels / extent * (hold.top - hold.bottom);
+    hold.bottom += delta;
+    hold.top += delta;
+    source().clearFocus();
+}
+
+void Figure::panXAxis(double pixels)
+{
+    if (!std::isfinite(pixels)) {
+        return;
+    }
+    touched();
+    refresh();
+    camera_.area = layout().area;
+    camera_.panBy(pixels, 0.0);
+    source().clearFocus();
+}
+
+void Figure::scaleYAxis(int group, double py, double factor)
+{
+    if (!std::isfinite(py) || !(factor > 0.0) || !std::isfinite(factor)) {
+        return;
+    }
+    touched();
+    refresh();
+    camera_.area = layout().area;
+    const std::vector<int> members = linesOnAxis(group);
+    if (members.empty()) {
+        return;
+    }
+    const int position = positionOf(members.front());
+    if (position < 0) {
+        return;
+    }
+    const LineWindow window = windowOf(position, true);
+    const double base = settings_.yLogBase;
+    const double low = axisPosition(window.low, window.logarithmic, base);
+    const double high = axisPosition(window.high, window.logarithmic, base);
+    const PaneRect& a = camera_.area;
+    const double up = settings_.flipped ? (py - a.x) / a.width : 1.0 - (py - a.y) / a.height;
+    const double held = low + std::clamp(up, 0.0, 1.0) * (high - low);
+    const double span = (high - low) / factor;
+    const double nextLow = held - std::clamp(up, 0.0, 1.0) * span;
+    const int key = axisKeyOf(members.front());
+    double bottom = window.fixed ? 0.0 : commonFraction(camera_.viewMinY());
+    double top = window.fixed ? 1.0 : commonFraction(camera_.viewMaxY());
+    if (!window.fixed && key != 0) {
+        if (const auto found = axisHolds_.find(key);
+            found != axisHolds_.end() && found->second.held) {
+            bottom = found->second.bottom;
+            top = found->second.top;
+        }
+    }
+    if (!(top > bottom)) {
+        return;
+    }
+    const double homeSpan = span / (top - bottom);
+    const double homeLow = nextLow - bottom * homeSpan;
+    const double baseSpan = window.baseHigh - window.baseLow;
+    const double centre = (window.baseLow + window.baseHigh) / 2.0;
+    if (!(homeSpan > 0.0) || !(baseSpan > 0.0)) {
+        return;
+    }
+    const double scale = std::clamp(baseSpan / homeSpan, 1e-12, 1e12);
+    const double shift = within(homeLow + homeSpan / 2.0 - centre, -kFarthest, kFarthest, 0.0);
+    for (const int line : members) {
+        ensureLine(line);
+        LineSettings& settings = lines_[static_cast<std::size_t>(line)];
+        settings.scale = scale;
+        settings.shift = shift;
+    }
 }
 
 // A pointer that is nowhere -- a toolkit's before it has found one -- makes no
@@ -5245,6 +5591,21 @@ std::string Figure::state(bool withLines) const
         if (line.steps) {
             one.set("steps", Value::of(true));
         }
+        if (line.axisGroup != 0) {
+            one.set("axisGroup", Value::of(static_cast<double>(line.axisGroup)));
+        }
+        if (line.xFactor != 1.0) {
+            one.set("xFactor", Value::of(line.xFactor));
+        }
+        if (line.xOffset != 0.0) {
+            one.set("xOffset", Value::of(line.xOffset));
+        }
+        if (line.yFactor != 1.0) {
+            one.set("yFactor", Value::of(line.yFactor));
+        }
+        if (line.yOffset != 0.0) {
+            one.set("yOffset", Value::of(line.yOffset));
+        }
         if (line.ownXAxis) {
             one.set("ownXAxis", Value::of(true));
         }
@@ -5506,11 +5867,16 @@ bool Figure::restore(const std::string& text)
             line.ownAxis = one.boolOr("ownAxis", line.ownAxis);
             line.axisFixed = one.boolOr("axisFixed", line.axisFixed);
             line.axisLabel = one.textOr("axisLabel", line.axisLabel);
+            line.axisGroup = static_cast<int>(one.numberOr("axisGroup", line.axisGroup));
             line.ownXAxis = one.boolOr("ownXAxis", false);
             line.xAxisLabel = one.textOr("xAxisLabel", {});
             line.xAxisClock = one.boolOr("xAxisClock", false);
             line.scale = one.numberOr("scale", line.scale);
             line.shift = one.numberOr("shift", line.shift);
+            line.xFactor = one.numberOr("xFactor", line.xFactor);
+            line.xOffset = one.numberOr("xOffset", line.xOffset);
+            line.yFactor = one.numberOr("yFactor", line.yFactor);
+            line.yOffset = one.numberOr("yOffset", one.numberOr("offset", line.yOffset));
             line.pickable = one.boolOr("pickable", line.pickable);
             line.emphasised = one.boolOr("emphasised", line.emphasised);
             (void)markerShapeOf(one.textOr("marker", markerShapeName(line.marker)), line.marker);
@@ -5558,6 +5924,129 @@ bool Figure::restore(const std::string& text)
         camera_.y.view = {zoomOf(view->numberOr("zoomY", 1.0)), panOf(view->numberOr("panY", 0.0))};
     }
     return true;
+}
+
+double Figure::mapX(int line, double x) const
+{
+    const LineSettings own = lineSettings(line);
+    return x * own.xFactor + own.xOffset;
+}
+
+double Figure::mapY(int line, double y) const
+{
+    const LineSettings own = lineSettings(line);
+    return y * own.yFactor + own.yOffset;
+}
+
+double Figure::unmapX(int line, double x) const
+{
+    const LineSettings own = lineSettings(line);
+    return (x - own.xOffset) / own.xFactor;
+}
+
+double Figure::unmapY(int line, double y) const
+{
+    const LineSettings own = lineSettings(line);
+    if (own.yFactor == 0.0) {
+        return y;
+    }
+    return (y - own.yOffset) / own.yFactor;
+}
+
+bool Figure::identityX(int line) const
+{
+    const LineSettings own = lineSettings(line);
+    return own.xFactor == 1.0 && own.xOffset == 0.0;
+}
+
+bool Figure::identityY(int line) const
+{
+    const LineSettings own = lineSettings(line);
+    return own.yFactor == 1.0 && own.yOffset == 0.0;
+}
+
+Span Figure::unmapXSpan(int line, double low, double high) const
+{
+    const double a = unmapX(line, low);
+    const double b = unmapX(line, high);
+    return Span{std::min(a, b), std::max(a, b)};
+}
+
+std::optional<ColumnGrid> Figure::dataGridOf(int line, const ColumnGrid& display) const
+{
+    if (identityX(line)) {
+        return display;
+    }
+    const LineSettings own = lineSettings(line);
+    // A logarithmic display column is not a column of the data once x is
+    // scaled or moved, and a negative factor runs the columns the other way.
+    if (display.logarithmic || !(own.xFactor > 0.0)) {
+        return std::nullopt;
+    }
+    ColumnGrid data = display;
+    data.origin = (display.origin - own.xOffset) / own.xFactor;
+    data.perColumn = display.perColumn / own.xFactor;
+    return data;
+}
+
+void Figure::applyLineTransform(int position, int line, PlotLine& drawn, PlotAxis& axis) const
+{
+    if (position < 0) {
+        return;
+    }
+    if (static_cast<std::size_t>(position) >= transformCopies_.size()) {
+        transformCopies_.resize(static_cast<std::size_t>(position) + 1);
+    }
+    applyLineTransform(line, drawn, axis, transformCopies_[static_cast<std::size_t>(position)]);
+}
+
+void Figure::applyLineTransform(int line, PlotLine& drawn, PlotAxis& axis,
+                                TransformCopy& copy) const
+{
+    if (!identityY(line) && drawn.values != nullptr && drawn.count > 0) {
+        copy.values.assign(drawn.values, drawn.values + drawn.count);
+        for (double& value : copy.values) {
+            value = mapY(line, value);
+        }
+        drawn.values = copy.values.data();
+    }
+    if (identityX(line)) {
+        return;
+    }
+    if (drawn.xs != nullptr && drawn.count > 0) {
+        copy.xs.assign(drawn.xs, drawn.xs + drawn.count);
+        for (double& value : copy.xs) {
+            value = mapX(line, value);
+        }
+        drawn.xs = copy.xs.data();
+        return;
+    }
+    if (axis.explicitX()) {
+        const auto n = static_cast<std::size_t>(std::max(axis.count, 0LL));
+        copy.axis.resize(n);
+        if (axis.values != nullptr) {
+            for (std::size_t i = 0; i < n; ++i) {
+                copy.axis[i] = mapX(line, axis.values[i]);
+            }
+        }
+        else if (axis.time != nullptr) {
+            for (std::size_t i = 0; i < n; ++i) {
+                copy.axis[i] = mapX(line, axis.time->at(static_cast<long long>(i)));
+            }
+        }
+        axis.values = copy.axis.data();
+        axis.time = nullptr;
+        if (axis.hasCloser()) {
+            copy.closer.assign(axis.closerValues, axis.closerValues + axis.closerCount);
+            for (double& value : copy.closer) {
+                value = mapX(line, value);
+            }
+            axis.closerValues = copy.closer.data();
+        }
+        return;
+    }
+    axis.start = mapX(line, axis.start);
+    axis.step *= lineSettings(line).xFactor;
 }
 
 Rgba shadeAt(std::span<const Shade> shades, double at)

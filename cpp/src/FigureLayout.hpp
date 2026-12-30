@@ -135,6 +135,7 @@ struct Figure::Layout
     struct Side
     {
         int line = -1;
+        int group = 0;
         /// Whether it is the line's x axis; what it runs between, on which
         /// scale, and whether it is written as a clock.
         bool ofX = false;
