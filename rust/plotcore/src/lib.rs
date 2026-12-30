@@ -1688,6 +1688,29 @@ impl Figure {
         check(unsafe { sys::plotcore_set_time(self.raw(), pointer, count) })
     }
 
+    /// Drawn x = x * x_factor + x_offset, drawn y = y * y_factor + y_offset.
+    /// The axis window stays. `x_factor` of 0 is refused.
+    pub fn set_line_transform(
+        &mut self,
+        line: i32,
+        x_factor: f64,
+        x_offset: f64,
+        y_factor: f64,
+        y_offset: f64,
+    ) -> Result<()> {
+        // SAFETY: plain arguments.
+        check(unsafe {
+            sys::plotcore_set_line_transform(
+                self.raw(),
+                line,
+                x_factor,
+                x_offset,
+                y_factor,
+                y_offset,
+            )
+        })
+    }
+
     /// A line's own time base, which beats the shared one.
     pub fn set_line_time(&mut self, line: i32, times: Option<&[f64]>) -> Result<()> {
         let (pointer, count) =

@@ -182,6 +182,21 @@ static void contract(void)
     }
     CHECK(plotcore_set_line_bool(figure, 0, "noSuchThing", 1) == PLOTCORE_ERROR_ARGUMENT);
     CHECK(plotcore_set_line_number(figure, 0, "scale", 0.0) == PLOTCORE_ERROR_ARGUMENT);
+    CHECK(plotcore_set_line_number(figure, 0, "xFactor", 0.0) == PLOTCORE_ERROR_ARGUMENT);
+    CHECK(plotcore_set_line_transform(figure, 0, 0.0, 0.0, 1.0, 0.0) == PLOTCORE_ERROR_ARGUMENT);
+    CHECK(plotcore_set_line_transform(figure, 0, 1.0, 2.0, 1.0, 3.0) == PLOTCORE_OK);
+    {
+        double xFactor = 0;
+        double xOffset = 0;
+        double yOffset = 0;
+        CHECK(plotcore_get_line_number(figure, 0, "xFactor", &xFactor) == PLOTCORE_OK &&
+              xFactor == 1.0);
+        CHECK(plotcore_get_line_number(figure, 0, "xOffset", &xOffset) == PLOTCORE_OK &&
+              xOffset == 2.0);
+        CHECK(plotcore_get_line_number(figure, 0, "yOffset", &yOffset) == PLOTCORE_OK &&
+              yOffset == 3.0);
+        CHECK(plotcore_set_line_transform(figure, 0, 1.0, 0.0, 1.0, 0.0) == PLOTCORE_OK);
+    }
     CHECK(plotcore_set_line_text(figure, 0, "noSuchThing", "x") == PLOTCORE_ERROR_ARGUMENT);
     /* A width and a dash of its own, and stretches of it dashed. */
     CHECK(plotcore_set_line_number(figure, 0, "width", -1.0) == PLOTCORE_ERROR_ARGUMENT);

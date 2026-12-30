@@ -396,6 +396,10 @@ const Field<double LineSettings::*> kLineNumbers[] = {
     {"markerSize", &LineSettings::markerSize},
     {"colourValue", &LineSettings::colourValue},
     {"casingWidth", &LineSettings::casingWidth},
+    {"xFactor", &LineSettings::xFactor},
+    {"xOffset", &LineSettings::xOffset},
+    {"yFactor", &LineSettings::yFactor},
+    {"yOffset", &LineSettings::yOffset},
 };
 
 const Field<std::string LineSettings::*> kLineTexts[] = {
@@ -1815,10 +1819,28 @@ plotcore_status plotcore_set_line_number(plotcore_figure* figure, int32_t line, 
     if (field->member == &LineSettings::markerSize && value < 0.0) {
         return fail(PLOTCORE_ERROR_ARGUMENT, "a marker's size is nought, for the style's, or more");
     }
+    if (field->member == &LineSettings::xFactor && value == 0.0) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "an x factor is not nought");
+    }
     return guarded([&] {
         LineSettings settings = figure->figure.lineSettings(line);
         settings.*(field->member) = value;
         figure->figure.setLineSettings(line, settings);
+        return PLOTCORE_OK;
+    });
+}
+
+plotcore_status plotcore_set_line_transform(plotcore_figure* figure, int32_t line, double x_factor,
+                                            double x_offset, double y_factor, double y_offset)
+{
+    PLOTCORE_NEED_LINE(figure, line)
+    if (x_factor == 0.0 || !std::isfinite(x_factor) || !std::isfinite(x_offset) ||
+        !std::isfinite(y_factor) || !std::isfinite(y_offset)) {
+        return fail(PLOTCORE_ERROR_ARGUMENT,
+                    "a line transform is finite, and its x factor is not nought");
+    }
+    return guarded([&] {
+        figure->figure.setLineTransform(line, x_factor, x_offset, y_factor, y_offset);
         return PLOTCORE_OK;
     });
 }

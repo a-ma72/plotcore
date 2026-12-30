@@ -764,6 +764,8 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           NaN, as it is until set, for none)
  *           casingWidth (how much wider to either side the edge around its
  *           stroke is, in the colour plotcore_set_line_casing gives; 0 none)
+ *           xFactor xOffset yFactor yOffset (drawn value = value * factor +
+ *           offset; 1 and 0 until set; xFactor of 0 is refused)
  *   text    axisLabel xAxisLabel legendGroup markers ("" the figure's, "on" "off")
  *           dash ("solid" "dashed" "dotted")
  *           marker ("circle" "square" "diamond" "cross" "plus")
@@ -837,6 +839,11 @@ PLOTCORE_API plotcore_status plotcore_set_line_text(plotcore_figure* figure, int
                                                     const char* name, const char* value);
 PLOTCORE_API plotcore_status plotcore_set_line_colour(plotcore_figure* figure, int32_t line,
                                                       plotcore_rgba value);
+/* Drawn x = x * xFactor + xOffset, drawn y = y * yFactor + yOffset. xFactor
+ * of 0 is PLOTCORE_ERROR_ARGUMENT. */
+PLOTCORE_API plotcore_status plotcore_set_line_transform(plotcore_figure* figure, int32_t line,
+                                                         double x_factor, double x_offset,
+                                                         double y_factor, double y_offset);
 PLOTCORE_API plotcore_status plotcore_clear_line_colour(plotcore_figure* figure, int32_t line);
 /* Colour a line by what it is at: in colours[i] where it is at values[i], mixed
  * in a straight line up the pane from one to the next and the first's and the

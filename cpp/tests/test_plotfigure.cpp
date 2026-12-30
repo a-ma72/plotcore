@@ -7897,6 +7897,87 @@ TEST_CASE("a host's ground is the figure's, and the pane's may be another")
     CHECK(other.settings().groundColour.has_value());
 }
 
+TEST_CASE("lines of one axis group share a side axis and its window", "[figure]")
+{
+    Figure figure = figureOf({ramp(100, 0.0, 1.0), ramp(100, 10.0, 1.0), ramp(100, -4.0, 0.5)});
+    LineSettings first = figure.lineSettings(1);
+    first.ownAxis = true;
+    first.axisGroup = 1;
+    first.axisLabel = "shared";
+    figure.setLineSettings(1, first);
+    LineSettings second = figure.lineSettings(2);
+    second.ownAxis = true;
+    second.axisGroup = 1;
+    second.axisLabel = "shared";
+    figure.setLineSettings(2, second);
+
+    const Scene shared = figure.scene();
+    REQUIRE(shared.sideAxes.size() == 1);
+    CHECK(shared.sideAxes.front().group == 1);
+    CHECK(shared.sideAxes.front().label == "shared");
+    CHECK(shared.sideAxes.front().window.low <= -4.0);
+    CHECK(shared.sideAxes.front().window.high >= 109.0);
+    CHECK(shared.yAxis.box.width > 0.0);
+    CHECK(shared.xAxis.box.height > 0.0);
+
+    LineSettings alone = figure.lineSettings(1);
+    alone.ownAxis = true;
+    alone.axisGroup = 0;
+    figure.setLineSettings(1, alone);
+    LineSettings other = figure.lineSettings(2);
+    other.ownAxis = true;
+    other.axisGroup = 0;
+    figure.setLineSettings(2, other);
+    const Scene split = figure.scene();
+    REQUIRE(split.sideAxes.size() == 2);
+    CHECK(split.sideAxes[0].line == 1);
+    CHECK(split.sideAxes[1].line == 2);
+    CHECK(split.sideAxes[0].group == 0);
+}
+
+TEST_CASE("a line transform moves the curve and leaves the axis", "[figure]")
+{
+    Figure figure = figureOf({ramp(80, 0.0, 1.0), ramp(80, 0.0, 1.0)});
+    LineSettings side = figure.lineSettings(1);
+    side.ownAxis = true;
+    side.axisGroup = 1;
+    side.axisLabel = "side";
+    figure.setLineSettings(1, side);
+
+    const Scene before = figure.scene();
+    REQUIRE(before.sideAxes.size() == 1);
+    const double axisLow = before.sideAxes.front().window.low;
+    const double axisHigh = before.sideAxes.front().window.high;
+    const double yBefore = sampleAt(before, 1, 10).y();
+    const double xBefore = sampleAt(before, 1, 10).x();
+
+    figure.setLineTransform(1, 1.0, 0.0, 1.0, 20.0);
+    const Scene shifted = figure.scene();
+    REQUIRE(shifted.sideAxes.size() == 1);
+    CHECK(shifted.sideAxes.front().window.low == Approx(axisLow));
+    CHECK(shifted.sideAxes.front().window.high == Approx(axisHigh));
+    CHECK(sampleAt(shifted, 1, 10).y() < yBefore - 5.0);
+    CHECK(figure.lineSettings(1).yOffset == 20.0);
+
+    figure.setLineTransform(1, 1.0, 10.0, 2.0, 0.0);
+    const Scene scaled = figure.scene();
+    CHECK(sampleAt(scaled, 1, 10).x() > xBefore + 5.0);
+    CHECK(figure.lineSettings(1).xOffset == 10.0);
+    CHECK(figure.lineSettings(1).yFactor == 2.0);
+
+    figure.resetView();
+    CHECK(figure.lineSettings(1).xOffset == 10.0);
+    CHECK(figure.lineSettings(1).yFactor == 2.0);
+
+    figure.setLineTransform(1, 0.0, 0.0, 1.0, 0.0);
+    CHECK(figure.lineSettings(1).xFactor == 1.0);
+    CHECK(figure.lineSettings(1).xOffset == 10.0);
+
+    figure.setLineTransform(1, 1.0, 0.0, 1.0, 0.0);
+    CHECK(sampleAt(figure.scene(), 1, 10).y() == Approx(yBefore));
+    CHECK(sampleAt(figure.scene(), 1, 10).x() == Approx(xBefore));
+}
+
 TEST_CASE("a host's colours are the band's and the readout's, and not on a page")
 {
     using plotcore::Mark;

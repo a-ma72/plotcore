@@ -735,6 +735,14 @@ unsafe extern "C" {
         line: i32,
         value: plotcore_rgba,
     ) -> plotcore_status;
+    pub fn plotcore_set_line_transform(
+        figure: *mut plotcore_figure,
+        line: i32,
+        x_factor: c_double,
+        x_offset: c_double,
+        y_factor: c_double,
+        y_offset: c_double,
+    ) -> plotcore_status;
     pub fn plotcore_clear_line_colour(figure: *mut plotcore_figure, line: i32) -> plotcore_status;
     pub fn plotcore_set_line_value_colours(
         figure: *mut plotcore_figure,

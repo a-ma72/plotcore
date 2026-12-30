@@ -337,6 +337,8 @@ _DECLARATIONS = {
     "plotcore_set_line_number": (_status, [_figure, c_int32, c_char_p, c_double]),
     "plotcore_set_line_text": (_status, [_figure, c_int32, c_char_p, c_char_p]),
     "plotcore_set_line_colour": (_status, [_figure, c_int32, Rgba]),
+    "plotcore_set_line_transform": (_status, [_figure, c_int32, c_double, c_double, c_double,
+                                              c_double]),
     "plotcore_clear_line_colour": (_status, [_figure, c_int32]),
     "plotcore_set_line_value_colours": (_status, [_figure, c_int32, _doubles, POINTER(Rgba),
                                                   c_int64]),
