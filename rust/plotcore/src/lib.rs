@@ -2639,6 +2639,34 @@ mod tests {
     }
 
     #[test]
+    fn a_front_line_is_drawn_last_and_a_side_axis_stands_where_its_order_puts_it() {
+        let mut figure = figure_of(&[ramp(20, 0.0, 1.0), ramp(20, 10.0, 1.0), ramp(20, -4.0, 0.5)]);
+        assert!(!figure.line_bool(0, "front").unwrap());
+        assert_eq!(figure.scene().unwrap().lines.last().unwrap().line, 2);
+        figure.set_line_bool(0, "front", true).unwrap();
+        assert!(figure.line_bool(0, "front").unwrap());
+        assert_eq!(figure.scene().unwrap().lines.last().unwrap().line, 0);
+        assert!(figure.state().unwrap().contains("\"front\":true"));
+        figure.set_line_bool(0, "front", false).unwrap();
+        assert!(!figure.state().unwrap().contains("front"));
+
+        figure.set_line_bool(1, "ownAxis", true).unwrap();
+        figure.set_line_bool(2, "ownAxis", true).unwrap();
+        let standing = |figure: &mut Figure| -> Vec<i32> {
+            let mut axes = figure.scene().unwrap().y_axes;
+            axes.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x));
+            // Line 0 is on the common axis, which stands nearest the pane.
+            assert_eq!(axes.pop().map(|axis| axis.line), Some(-1));
+            axes.iter().map(|axis| axis.line).collect()
+        };
+        assert_eq!(standing(&mut figure), [1, 2]);
+        figure.set_line_number(2, "axisOrder", 1.0).unwrap();
+        assert_eq!(figure.line_number(2, "axisOrder").unwrap(), 1.0);
+        assert_eq!(standing(&mut figure), [2, 1]);
+        assert!(figure.state().unwrap().contains("\"axisOrder\":1"));
+    }
+
+    #[test]
     fn the_library_is_the_one_this_crate_speaks_to() {
         assert_eq!(abi_version(), sys::PLOTCORE_ABI_VERSION);
         assert_eq!(version(), "0.4.0");

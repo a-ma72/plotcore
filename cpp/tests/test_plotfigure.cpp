@@ -8037,6 +8037,54 @@ TEST_CASE("a host's ground is the figure's, and the pane's may be another")
     CHECK(other.settings().groundColour.has_value());
 }
 
+TEST_CASE("a side axis stands where its order puts it, and one without an order after those",
+          "[figure]")
+{
+    Figure figure = figureOf({ramp(100, 0.0, 1.0), ramp(100, 10.0, 1.0), ramp(100, -4.0, 0.5),
+                              ramp(100, 3.0, 2.0)});
+    for (const int line : {1, 2, 3}) {
+        LineSettings own = figure.lineSettings(line);
+        own.ownAxis = true;
+        figure.setLineSettings(line, own);
+    }
+    // Left to right, as they stand beside the pane.
+    const auto standing = [&] {
+        const Scene scene = figure.scene();
+        std::vector<SceneAxis> sides = scene.sideAxes;
+        std::sort(sides.begin(), sides.end(),
+                  [](const SceneAxis& a, const SceneAxis& b) { return a.box.x < b.box.x; });
+        std::vector<int> lines;
+        for (std::size_t i = 0; i < sides.size(); ++i) {
+            if (i > 0) {
+                CHECK(sides[i - 1].box.x + sides[i - 1].box.width <= sides[i].box.x + 0.5);
+            }
+            lines.push_back(sides[i].line);
+        }
+        return lines;
+    };
+    CHECK(standing() == std::vector<int>{1, 2, 3});
+
+    const auto order = [&](int line, int at) {
+        LineSettings own = figure.lineSettings(line);
+        own.axisOrder = at;
+        figure.setLineSettings(line, own);
+    };
+    order(3, 1);
+    order(2, 2);
+    // Line 1 has no order, and comes after the two that have.
+    CHECK(standing() == std::vector<int>{3, 2, 1});
+
+    const std::string saved = figure.state();
+    CHECK(saved.find("\"axisOrder\":2") != std::string::npos);
+    order(3, 0);
+    order(2, 0);
+    CHECK(standing() == std::vector<int>{1, 2, 3});
+    CHECK(figure.state().find("axisOrder") == std::string::npos);
+    REQUIRE(figure.restore(saved));
+    CHECK(figure.lineSettings(3).axisOrder == 1);
+    CHECK(standing() == std::vector<int>{3, 2, 1});
+}
+
 TEST_CASE("lines of one axis group share a side axis and its window", "[figure]")
 {
     Figure figure = figureOf({ramp(100, 0.0, 1.0), ramp(100, 10.0, 1.0), ramp(100, -4.0, 0.5)});

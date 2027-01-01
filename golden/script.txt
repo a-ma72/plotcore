@@ -947,3 +947,21 @@ set_bool xLog 1
 scene
 set_bool xLog 0
 clear
+
+# --- a line in front, and side axes in an order of their own -------------------
+line ramp 200 0 1 first
+line walk 200 99 second
+line quadratic 101 0.01 third
+line_bool 1 ownAxis 1
+line_bool 2 ownAxis 1
+scene
+line_number 1 axisOrder 2
+line_number 2 axisOrder 1
+scene
+line_bool 0 front 1
+scene
+line_number 1 axisOrder 0
+line_number 2 axisOrder 0
+line_bool 0 front 0
+scene
+clear

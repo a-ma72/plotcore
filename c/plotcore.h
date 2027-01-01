@@ -761,6 +761,9 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  * One line:
  *   bool    visible ownAxis axisFixed pickable legend emphasised
  *   bool    markerFilled colourByValue
+ *           front (off until set: drawn last, over the other lines, at its
+ *           own width and with its casing; emphasised draws it at the
+ *           accent's width)
  *           steps (off until set: a staircase, each sample's value held to
  *           the next sample's x; the samples are still what is marked, read
  *           and picked)
@@ -777,6 +780,11 @@ PLOTCORE_API int64_t plotcore_held_bytes(const plotcore_figure* figure);
  *           stroke is, in the colour plotcore_set_line_casing gives; 0 none)
  *           xFactor xOffset yFactor yOffset (drawn value = value * factor +
  *           offset; 1 and 0 until set; xFactor of 0 is refused)
+ *           axisGroup (0 until set: lines with ownAxis and one group above
+ *           0 share one side axis and what they span together)
+ *           axisOrder (0 until set: where the line's side axis stands among
+ *           the others, the least at the left; those at 0 come after, in
+ *           the order of the lines)
  *   text    axisLabel xAxisLabel legendGroup markers ("" the figure's, "on" "off")
  *           dash ("solid" "dashed" "dotted")
  *           marker ("circle" "square" "diamond" "cross" "plus")

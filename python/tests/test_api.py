@@ -577,6 +577,33 @@ def test_a_scene_names_the_y_axes_it_numbered():
     assert second.x + second.width <= scene.area.x + 0.5
 
 
+def test_a_front_line_is_drawn_last_and_a_side_axis_stands_where_its_order_puts_it():
+    figure = figure_of(np.arange(20.0), np.arange(20.0) + 10.0, np.arange(20.0) * 0.5 - 4.0)
+    assert figure.line(0).settings["front"] is False
+    assert figure.scene().lines[-1].line == 2
+    figure.line(0).settings["front"] = True
+    assert figure.line(0).settings["front"] is True
+    assert figure.scene().lines[-1].line == 0
+    assert '"front":true' in figure.state()
+    figure.line(0).settings["front"] = False
+    assert "front" not in figure.state()
+
+    figure.line(1).settings["ownAxis"] = True
+    figure.line(2).settings["ownAxis"] = True
+
+    def standing():
+        # Line 0 is on the common axis, which stands nearest the pane.
+        axes = sorted(figure.scene().y_axes, key=lambda a: a.rect.x)
+        assert axes[-1].line == -1
+        return [axis.line for axis in axes[:-1]]
+
+    assert standing() == [1, 2]
+    figure.line(2).settings["axisOrder"] = 1
+    assert figure.line(2).settings["axisOrder"] == 1
+    assert standing() == [2, 1]
+    assert '"axisOrder":1' in figure.state()
+
+
 def test_a_line_keeps_its_stamp_while_another_is_highlighted():
     figure = figure_of(np.arange(200.0), np.arange(200.0) * 2.0)
     before = {line.line: line.stamp for line in figure.scene().lines}
