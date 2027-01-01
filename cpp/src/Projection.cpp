@@ -980,9 +980,40 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
     return added(true);
 }
 
+namespace {
+
+/// nearestSample, and sampleInColumns when `band` names two upright x: then
+/// only a sample drawn between them is one, and of those the nearest in
+/// height is taken.
+std::optional<NearestSample> nearestIn(std::span<const PlotLine> lines,
+                                       std::span<const PlotAxis> axes, const PlotView& pane,
+                                       double px, double py, const double* band);
+
+} // namespace
+
 std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
                                            std::span<const PlotAxis> axes, const PlotView& pane,
                                            double px, double py)
+{
+    return nearestIn(lines, axes, pane, px, py, nullptr);
+}
+
+std::optional<NearestSample> sampleInColumns(const PlotLine& line, const PlotAxis& axis,
+                                             const PlotView& pane, const Point& from,
+                                             const Point& to, const Point& at)
+{
+    const Point a = pane.transposed ? uprightPoint(from, pane) : from;
+    const Point b = pane.transposed ? uprightPoint(to, pane) : to;
+    const double band[2] = {std::min(a.x(), b.x()), std::max(a.x(), b.x())};
+    return nearestIn(std::span<const PlotLine>(&line, 1), std::span<const PlotAxis>(&axis, 1), pane,
+                     at.x(), at.y(), band);
+}
+
+namespace {
+
+std::optional<NearestSample> nearestIn(std::span<const PlotLine> lines,
+                                       std::span<const PlotAxis> axes, const PlotView& pane,
+                                       double px, double py, const double* band)
 {
     // Searched upright, as the lines were projected, with the pointer moved
     // there first and the answer moved back: on a transposed pane the pointer's
@@ -1039,7 +1070,12 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
         }
         const double sx = xMap.fractionOf(x) * w;
         const double sy = h - yMap.fractionOf(value) * h;
-        const double distance = (sx - px) * (sx - px) + (sy - py) * (sy - py);
+        if (band != nullptr && (sx < band[0] || sx > band[1])) {
+            return true; // drawn, and not in the columns asked about
+        }
+        const double distance = band != nullptr
+                                    ? (sy - py) * (sy - py)
+                                    : (sx - px) * (sx - px) + (sy - py) * (sy - py);
         // Of two as near, the first of the line, whichever was come to first.
         if (distance < bestDistance ||
             (distance == bestDistance && index == bestLine && at < bestAt)) {
@@ -1072,8 +1108,37 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
         }
         wanted = xMap.valueAt(px / w);
 
+        // Every sample between the two x, walked outward from the one the
+        // pointer is at. A walk moves away from the pointer, so the first
+        // sample it meets past either x ends it -- but not the very first of
+        // a walk, which can be the nearest one and still short of the band.
+        const auto walkBand = [&](long long start, long long step, const auto& xAt) {
+            bool first = true;
+            for (long long at = start; at >= 0 && at < line.count; at += step) {
+                const double x = xAt(at);
+                if (xMap.draws(x)) {
+                    const double sx = xMap.fractionOf(x) * w;
+                    if (!first && (sx < band[0] || sx > band[1])) {
+                        break;
+                    }
+                    first = false;
+                }
+                if (std::isfinite(x) && std::isfinite(line.values[at])) {
+                    consider(index, at, x, line.values[at]);
+                }
+            }
+        };
+
         if (axis.explicitX() || line.xs != nullptr ||
             !(std::abs(line.positionStep * axis.step) > 0.0)) {
+            if (axis.ordered && band != nullptr) {
+                const OrderedSamples samples(line, axis);
+                const auto xAt = [&](long long at) { return samples.x(at); };
+                const long long from = samples.reaching(wanted);
+                walkBand(from, 1, xAt);
+                walkBand(from - 1, -1, xAt);
+                continue;
+            }
             if (axis.ordered) {
                 // Outward from where the pointer is, either way until a sample
                 // is farther along than the nearest so far is altogether.
@@ -1152,6 +1217,12 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
         // Outward from there until a drawable sample turns up. A gap wider than
         // this is a gap the crosshair declines to reach across, which is the
         // same answer the line itself gives: there is nothing drawn there.
+        if (band != nullptr) {
+            const auto xAt = [&](long long at) { return xOf(line, axis, at); };
+            walkBand(centre, 1, xAt);
+            walkBand(centre - 1, -1, xAt);
+            continue;
+        }
         constexpr long long kReach = 64;
         for (long long step = 0; step <= kReach; ++step) {
             bool found = false;
@@ -1187,6 +1258,8 @@ std::optional<NearestSample> nearestSample(std::span<const PlotLine> lines,
     }
     return NearestSample{bestLine, bestX, bestY, bestPx, bestPy, bestElement};
 }
+
+} // namespace
 
 void strokeRun(const Point* points, int count, double width, std::vector<Point>& out)
 {

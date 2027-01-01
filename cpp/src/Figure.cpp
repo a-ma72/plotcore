@@ -3393,6 +3393,29 @@ std::optional<BarHit> barIn(const DrawnLine& drawn, double px, double py)
     return std::nullopt;
 }
 
+/// The sample of `line` that makes the edge of `bar` at `edge`, both in figure
+/// pixels, on a pane at `area`: of the samples drawn in the bar's column, the
+/// one nearest the edge. A bar reaches to the first sample of the column after
+/// it (the seam, Levels.hpp), and a fold's bucket can straddle two columns, so
+/// a column that holds no drawn sample asks the one on either side as well.
+std::optional<NearestSample> barSample(const PlotLine& line, const PlotAxis& axis,
+                                       const PlotView& pane, const BarHit& bar, const Point& edge,
+                                       const PaneRect& area, bool alongY)
+{
+    const Point at(edge.x() - area.x, edge.y() - area.y);
+    for (const double wider : {0.0, 1.0}) {
+        const double dx = alongY ? wider * std::max(bar.x1 - bar.x0, 1.0) : 0.0;
+        const double dy = alongY ? 0.0 : wider * std::max(bar.y1 - bar.y0, 1.0);
+        const std::optional<NearestSample> found =
+            sampleInColumns(line, axis, pane, Point(bar.x0 - area.x - dx, bar.y0 - area.y - dy),
+                            Point(bar.x1 - area.x + dx, bar.y1 - area.y + dy), at);
+        if (found.has_value()) {
+            return found;
+        }
+    }
+    return std::nullopt;
+}
+
 /// The front line whose bar covers (`px`, `py`): later in `lines` is drawn over earlier.
 template <typename Pickable>
 std::optional<BarHit> barUnder(const std::vector<DrawnLine>& lines, double px, double py,
@@ -4447,21 +4470,25 @@ Scene Figure::compose(const SceneRequest& request)
                     const double edgeX = alongY ? pointer_->x() : edge;
                     const double edgeY = alongY ? edge : pointer_->y();
                     const std::optional<Point> data = dataAt(edgeX, edgeY, hit->line);
-                    double sampleX = data.has_value() ? data->x() : 0.0;
-                    double sampleY = data.has_value() ? data->y() : 0.0;
-                    long long element = -1;
+                    // The sample that makes that edge, and the mark where it
+                    // is: see sampleInColumns. With none drawn in the column
+                    // the edge itself is read, and is no element.
+                    taken = Taken{position,
+                                  data.has_value() ? data->x() : 0.0,
+                                  data.has_value() ? data->y() : 0.0,
+                                  edgeX - a.x,
+                                  edgeY - a.y,
+                                  -1};
                     if (position < static_cast<int>(projected.size())) {
-                        const std::optional<NearestSample> found = nearestSample(
-                            std::span<const PlotLine>(&projected[static_cast<std::size_t>(position)], 1),
-                            std::span<const PlotAxis>(&axes[static_cast<std::size_t>(position)], 1),
-                            pane, edgeX - a.x, edgeY - a.y);
+                        const std::optional<NearestSample> found = barSample(
+                            projected[static_cast<std::size_t>(position)],
+                            axes[static_cast<std::size_t>(position)], pane, *hit,
+                            Point(edgeX, edgeY), a, alongY);
                         if (found.has_value()) {
-                            sampleX = found->x;
-                            sampleY = found->y;
-                            element = found->element;
+                            taken = Taken{position,  found->x,  found->y,
+                                          found->px, found->py, found->element};
                         }
                     }
-                    taken = Taken{position, sampleX, sampleY, edgeX - a.x, edgeY - a.y, element};
                 }
             }
             else {
@@ -5460,9 +5487,9 @@ std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool p
                 PlotAxis axis = source().drawAxis(line);
                 TransformCopy copy;
                 applyLineTransform(line, drawn, axis, copy);
-                const std::optional<NearestSample> found = nearestSample(
-                    std::span<const PlotLine>(&drawn, 1), std::span<const PlotAxis>(&axis, 1), pane,
-                    edgeX - lay.area.x, edgeY - lay.area.y);
+                const std::optional<NearestSample> found =
+                    barSample(drawn, axis, pane, BarHit{line, (*hit)[1], (*hit)[2], (*hit)[3], (*hit)[4]},
+                              Point(edgeX, edgeY), lay.area, alongY);
                 if (found.has_value()) {
                     best = Picked{line, found->element, found->x, found->y};
                 }

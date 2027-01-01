@@ -691,6 +691,21 @@ struct NearestSample
                                                          const PlotView& pane, double px,
                                                          double py);
 
+/// Of the samples of `line` drawn in the columns between `from` and `to` --
+/// two places on `pane`, a bar's corners -- the one nearest the height of
+/// `at`, or the place across on a transposed pane. Nothing when none is drawn
+/// there.
+///
+/// What a pointer inside a folded bar reads. nearestSample takes the sample
+/// nearest along x and does not ask how high it is, so asked at a bar's lower
+/// edge it answered with the column's highest sample: the mark at the bottom
+/// of the band and the number of its top. This asks the column for the sample
+/// that makes the edge, and the mark goes where that sample is.
+[[nodiscard]] std::optional<NearestSample> sampleInColumns(const PlotLine& line,
+                                                           const PlotAxis& axis,
+                                                           const PlotView& pane, const Point& from,
+                                                           const Point& to, const Point& at);
+
 /// How far a mitred join may reach past the stroke before it is given up.
 ///
 /// An envelope turns through very nearly 180 degrees at every column -- up to

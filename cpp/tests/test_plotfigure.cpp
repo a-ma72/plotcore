@@ -8715,3 +8715,49 @@ TEST_CASE("a pointer in a filled bar reads that line, on its nearer envelope", "
     REQUIRE(picked.has_value());
     CHECK(picked->line == 0);
 }
+
+TEST_CASE("what is read in a filled bar is the sample at its mark, the low one below and the high "
+          "one above",
+          "[figure][adaptive]")
+{
+    // The sample nearest along x was read at the edge, whatever its height:
+    // the golden script had the mark on a band's lower edge and the number of
+    // its top, 100 where -100 was drawn.
+    Figure figure = figureOf({noisy(8000, 40.0)});
+    FigureSettings settings = figure.settings();
+    settings.drawing = LineDrawing::Adaptive;
+    settings.cursor = true;
+    settings.legend = false;
+    figure.setSettings(settings);
+    const Scene drawn = figure.scene();
+    const DrawnLine& filled = drawnOf(drawn, 0);
+    REQUIRE(filled.bars.size() >= 4);
+    const Point& a = filled.bars[filled.bars.size() / 2];
+    const Point& b = filled.bars[filled.bars.size() / 2 + 1];
+    const double midX = (a.x() + b.x()) / 2.0;
+    const double top = std::min(a.y(), b.y());
+    const double foot = std::max(a.y(), b.y());
+    REQUIRE(foot - top > 16.0);
+
+    const auto readAt = [&](double y) {
+        figure.hover(midX, y);
+        const Reading reading = figure.scene().reading;
+        REQUIRE(reading.valid);
+        REQUIRE(reading.element >= 0);
+        // The number is the number of the place the mark is at.
+        const std::optional<Point> there = figure.pixelAt(reading.x, reading.y, 0);
+        REQUIRE(there.has_value());
+        CHECK(there->x() == Catch::Approx(reading.at.x()).margin(1e-6));
+        CHECK(there->y() == Catch::Approx(reading.at.y()).margin(1e-6));
+        const std::optional<Picked> picked = figure.pointAt(midX, y, 8.0);
+        REQUIRE(picked.has_value());
+        CHECK(picked->element == reading.element);
+        return reading;
+    };
+    const Reading low = readAt(foot - 3.0);
+    const Reading high = readAt(top + 3.0);
+    CHECK(low.y < high.y);
+    CHECK(std::abs(low.at.y() - foot) < 2.0);
+    CHECK(std::abs(high.at.y() - top) < 2.0);
+    CHECK(low.element != high.element);
+}
