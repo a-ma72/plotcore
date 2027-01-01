@@ -211,6 +211,22 @@ public:
     /// default, says the source cannot tell: then every frame is drawn whole,
     /// which is what a source that reads on a thread of its own wants.
     [[nodiscard]] virtual std::uint64_t generation() const { return 0; }
+    /// The same for one line: a number that changes when that line's samples,
+    /// time or name could change its picture, and stays put while another line
+    /// is added or removed. The default is generation(), so a source that
+    /// cannot tell one line from another still draws every line again.
+    [[nodiscard]] virtual std::uint64_t lineGeneration(int line) const
+    {
+        (void)line;
+        return generation();
+    }
+    /// A number that stays with this line while others are added or removed.
+    /// The default is the line's number, which is enough while none is taken
+    /// out; a Plot gives each line one that does not move.
+    [[nodiscard]] virtual std::uint64_t lineId(int line) const
+    {
+        return static_cast<std::uint64_t>(line) + 1;
+    }
 
     /// Whether what is asked of this line below may be asked on another thread
     /// while others are asked about, each of one line alone. A figure of many

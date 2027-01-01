@@ -20,6 +20,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 
@@ -510,6 +511,31 @@ void Figure::ensureLine(int line)
     if (line >= 0 && static_cast<std::size_t>(line) >= lines_.size()) {
         lines_.resize(static_cast<std::size_t>(line) + 1);
     }
+    if (line >= 0 && static_cast<std::size_t>(line) >= lineStamp_.size()) {
+        lineStamp_.resize(static_cast<std::size_t>(line) + 1, 1);
+    }
+}
+
+void Figure::touchedLine(int line)
+{
+    if (line < 0) {
+        return;
+    }
+    ensureLine(line);
+    ++lineStamp_[static_cast<std::size_t>(line)];
+}
+
+std::uint64_t Figure::stampOf(int line) const
+{
+    std::uint64_t stamp = viewStamp_;
+    const std::uint64_t own =
+        line >= 0 && static_cast<std::size_t>(line) < lineStamp_.size()
+            ? lineStamp_[static_cast<std::size_t>(line)]
+            : 1;
+    stamp = stamp * 0x9e3779b97f4a7c15ULL + own;
+    stamp = stamp * 0x9e3779b97f4a7c15ULL + source().lineGeneration(line);
+    stamp = stamp * 0x9e3779b97f4a7c15ULL + source().lineId(line);
+    return stamp == 0 ? 1 : stamp;
 }
 
 LineSettings Figure::lineSettings(int line) const
@@ -522,7 +548,8 @@ LineSettings Figure::lineSettings(int line) const
 
 void Figure::setLineSettings(int line, const LineSettings& settings)
 {
-    touched();
+    ++version_;
+    touchedLine(line);
     if (line < 0) {
         return;
     }
@@ -766,6 +793,9 @@ void Figure::removeLine(int line)
     if (static_cast<std::size_t>(line) < lines_.size()) {
         lines_.erase(lines_.begin() + line);
     }
+    if (static_cast<std::size_t>(line) < lineStamp_.size()) {
+        lineStamp_.erase(lineStamp_.begin() + line);
+    }
     if (settings_.highlighted == line) {
         settings_.highlighted = -1;
     }
@@ -831,6 +861,8 @@ void Figure::clear()
     touched();
     plot_.clear();
     lines_.clear();
+    lineStamp_.clear();
+    heldLines_.reset();
     std::erase_if(references_, [](const auto& held) { return held.second.line >= 0; });
     clearSelection();
     beforeClick_.reset();
@@ -948,10 +980,15 @@ void Figure::refresh()
     for (std::size_t k = 0; k < drawn_.size(); ++k) {
         const Drawn& line = drawn_[k];
         if (!line.ownX) {
-            xMin = std::min(xMin, line.x.low);
-            xMax = std::max(xMax, line.x.high);
-            if (line.xPositive > 0.0 && (xPositive == 0.0 || line.xPositive < xPositive)) {
-                xPositive = line.xPositive;
+            const double x0 = mapX(line.line, line.x.low);
+            const double x1 = mapX(line.line, line.x.high);
+            xMin = std::min(xMin, std::min(x0, x1));
+            xMax = std::max(xMax, std::max(x0, x1));
+            if (line.xPositive > 0.0) {
+                const double xp = mapX(line.line, line.xPositive);
+                if (xp > 0.0 && (xPositive == 0.0 || xp < xPositive)) {
+                    xPositive = xp;
+                }
             }
         }
         if (!spansCommon(static_cast<int>(k))) {
@@ -959,12 +996,17 @@ void Figure::refresh()
         }
         const LineExtent& extent = line.extent;
         if (extent.finite) {
-            yMin = std::min(yMin, extent.minimum);
-            yMax = std::max(yMax, extent.maximum);
+            const double a = mapY(line.line, extent.minimum);
+            const double b = mapY(line.line, extent.maximum);
+            yMin = std::min(yMin, std::min(a, b));
+            yMax = std::max(yMax, std::max(a, b));
             anyCommon = true;
         }
-        if (extent.positive && (yPositive == 0.0 || extent.positiveMinimum < yPositive)) {
-            yPositive = extent.positiveMinimum;
+        if (extent.positive) {
+            const double yp = mapY(line.line, extent.positiveMinimum);
+            if (yp > 0.0 && (yPositive == 0.0 || yp < yPositive)) {
+                yPositive = yp;
+            }
         }
     }
     // What the host asks a fit to take in, folded in as a line's extent is:
@@ -1415,6 +1457,7 @@ Figure::Layout Figure::layout() const
         Layout::Side side;
         side.line = line;
         side.group = shared ? lineSettings(line).axisGroup : 0;
+        side.order = lineSettings(line).axisOrder;
         side.window = Span{window.low, window.high};
         side.logarithmic = window.logarithmic;
         side.base = camera_.y.base;
@@ -1457,6 +1500,17 @@ Figure::Layout Figure::layout() const
         side.rule = s.accentWidth;
         lay.sides.push_back(side);
     }
+    std::stable_sort(lay.sides.begin(), lay.sides.end(), [](const Layout::Side& a, const Layout::Side& b) {
+        if (a.ofX != b.ofX) {
+            return !a.ofX && b.ofX;
+        }
+        if (a.ofX || (a.order == 0 && b.order == 0)) {
+            return false;
+        }
+        const int ao = a.order == 0 ? 1'000'000 : a.order;
+        const int bo = b.order == 0 ? 1'000'000 : b.order;
+        return ao < bo;
+    });
     // One of x is a row under the foot and one of y a column at the left, and
     // the other way round on a flipped pane.
     const auto isRow = [flipped](const Layout::Side& side) { return side.ofX != flipped; };
@@ -1895,8 +1949,14 @@ bool Figure::barsOf(int index, const PlotLine& line, const PlotView& view, LineB
     // holds, not by drawing wider bars: a steep stretch would otherwise be one
     // device pixel wide beside a flat stretch of two, and bars that overlapped
     // would blend twice at anything less than full strength.
+    //
+    // Under two device pixels that widening is a rounding, not a width: 1.5
+    // points at a ratio of one became two columns, and a folded peak then
+    // looked like a pixel bar simply drawn thicker.
     const double width = std::max(line.width, kMinStrokeWidth);
-    const auto reach = std::max<long long>(std::llround(width * ratio), 1);
+    const double device = width * ratio;
+    const auto reach =
+        device < 2.0 ? 1LL : std::max<long long>(std::llround(device), 1);
     const auto ahead = (reach - 1) / 2;
     const auto behind = reach - 1 - ahead;
 
@@ -2902,7 +2962,8 @@ struct Figure::DrawnStroke
 };
 
 void Figure::drawStrokes(const PlotView& upright, const PlotView& pane, const Layout& lay,
-                         const SceneRequest& request, std::vector<DrawnStroke>& out) const
+                         const SceneRequest& request, std::vector<DrawnStroke>& out,
+                         const std::vector<char>* redraw) const
 {
     out.resize(drawn_.size());
     // Over the pool where there is enough of them to be worth waking it: a
@@ -2917,6 +2978,9 @@ void Figure::drawStrokes(const PlotView& upright, const PlotView& pane, const La
     for (int k = 0; k < static_cast<int>(drawn_.size()); ++k) {
         const Drawn& drawn = drawn_[static_cast<std::size_t>(k)];
         if (drawn.kind != LineKind::Line) {
+            continue;
+        }
+        if (redraw != nullptr && !(*redraw)[static_cast<std::size_t>(k)]) {
             continue;
         }
         if (source().concurrent(drawn.line)) {
@@ -3181,8 +3245,9 @@ void Figure::drawStroke(int position, const PlotView& upright, const PlotView& p
     };
     if (own.casingWidth > 0.0 && own.casing.alpha > 0.0) {
         // The same line, wider, under it: an edge no host has to know of.
-        // Up and down alone around its bars, which would cover each other
-        // if they were wider, and show it twice.
+        // Around its bars in both directions: up and down alone left the
+        // edge only at a peak, where a neighbour did not cover it. Wider
+        // bars of one colour overlap, and the line covers what they share.
         DrawnLine edge;
         edge.line = index;
         edge.casing = true;
@@ -3198,6 +3263,8 @@ void Figure::drawStroke(int position, const PlotView& upright, const PlotView& p
         if (barred) {
             std::vector<Point> around = bars.corners;
             for (std::size_t c = 0; c + 1 < around.size(); c += 2) {
+                around[c].setX(around[c].x() - own.casingWidth);
+                around[c + 1].setX(around[c + 1].x() + own.casingWidth);
                 around[c].setY(around[c].y() - own.casingWidth);
                 around[c + 1].setY(around[c + 1].y() + own.casingWidth);
             }
@@ -3217,6 +3284,15 @@ void Figure::drawStroke(int position, const PlotView& upright, const PlotView& p
     drawnLine.markers.reserve(marked.size());
     for (const Point& point : marked) {
         drawnLine.markers.emplace_back(point.x() + strokeLeft, point.y() + strokeTop);
+    }
+    if (!out.drawn.empty() && out.drawn.back().casing && out.drawn.back().line == index) {
+        // The same markers, larger, in the casing colour: the line covers what they share.
+        DrawnLine& edge = out.drawn.back();
+        edge.markers = drawnLine.markers;
+        edge.markerRadius = drawnLine.markerRadius + own.casingWidth;
+        edge.markerShape = drawnLine.markerShape;
+        edge.markerFilled = drawnLine.markerFilled;
+        edge.markerEdge = markerEdgeFor(edge.markerRadius, s.accentWidth);
     }
     strokesInto(drawnLine);
     // ...and those heights where the pane is, or across it once flipped,
@@ -3285,6 +3361,53 @@ TagCells whereLinesRun(const std::vector<DrawnLine>& lines, const PaneRect& area
         }
     }
     return cells;
+}
+
+/// A bar of a folded line, in figure pixels, y down.
+struct BarHit
+{
+    int line = -1;
+    double x0 = 0.0;
+    double x1 = 0.0;
+    double y0 = 0.0;
+    double y1 = 0.0;
+};
+
+/// Whether (`px`, `py`) lies in a bar of `drawn`. Casing is not a line to read.
+std::optional<BarHit> barIn(const DrawnLine& drawn, double px, double py)
+{
+    if (drawn.casing || drawn.bars.size() < 2) {
+        return std::nullopt;
+    }
+    for (std::size_t c = 0; c + 1 < drawn.bars.size(); c += 2) {
+        const Point& a = drawn.bars[c];
+        const Point& b = drawn.bars[c + 1];
+        const double x0 = std::min(a.x(), b.x());
+        const double x1 = std::max(a.x(), b.x());
+        const double y0 = std::min(a.y(), b.y());
+        const double y1 = std::max(a.y(), b.y());
+        if (px >= x0 && px <= x1 && py >= y0 && py <= y1) {
+            return BarHit{drawn.line, x0, x1, y0, y1};
+        }
+    }
+    return std::nullopt;
+}
+
+/// The front line whose bar covers (`px`, `py`): later in `lines` is drawn over earlier.
+template <typename Pickable>
+std::optional<BarHit> barUnder(const std::vector<DrawnLine>& lines, double px, double py,
+                               Pickable pickable)
+{
+    std::optional<BarHit> hit;
+    for (const DrawnLine& drawn : lines) {
+        if (!pickable(drawn.line)) {
+            continue;
+        }
+        if (const std::optional<BarHit> one = barIn(drawn, px, py)) {
+            hit = one;
+        }
+    }
+    return hit;
 }
 
 } // namespace
@@ -3370,16 +3493,81 @@ Scene Figure::compose(const SceneRequest& request)
     else {
         ++linesDrawn_;
     }
+    if (static_cast<int>(lineStamp_.size()) < source().lineCount()) {
+        lineStamp_.resize(static_cast<std::size_t>(source().lineCount()), 1);
+    }
+    const auto retarget = [](const double*& pointer, const std::vector<double>& was,
+                             const std::vector<double>& now) {
+        if (pointer != nullptr && !was.empty() && pointer == was.data()) {
+            pointer = now.data();
+        }
+    };
+    const auto rebind = [&](PlotLine& line, PlotAxis& axis, const TransformCopy& was,
+                            TransformCopy& now) {
+        retarget(line.values, was.values, now.values);
+        retarget(line.xs, was.xs, now.xs);
+        retarget(axis.values, was.axis, now.axis);
+        retarget(axis.closerValues, was.closer, now.closer);
+    };
+    // A line's bars, stroke and opacity depend on how many lines share the
+    // pane, so a count that moved draws every line again. The source still
+    // holds the folds of a line whose samples did not change.
+    const bool canHold = !request.picture && source().generation() != 0 && heldLines_ != nullptr &&
+                         heldLines_->viewStamp == viewStamp_ && heldLines_->geometry == want &&
+                         heldLines_->ones.size() == static_cast<std::size_t>(count);
+    const auto heldOf = [&](int line) -> const HeldLines::One* {
+        if (!canHold) {
+            return nullptr;
+        }
+        const std::uint64_t id = source().lineId(line);
+        const std::uint64_t data = source().lineGeneration(line);
+        const std::uint64_t stamp =
+            line >= 0 && static_cast<std::size_t>(line) < lineStamp_.size()
+                ? lineStamp_[static_cast<std::size_t>(line)]
+                : 1;
+        for (const HeldLines::One& one : heldLines_->ones) {
+            if (one.id == id && one.dataGeneration == data && one.lineStamp == stamp) {
+                return &one;
+            }
+        }
+        return nullptr;
+    };
+    std::vector<char> redraw(static_cast<std::size_t>(count), 1);
     if (!reused) {
-        transformCopies_.clear();
         transformCopies_.resize(drawn_.size());
+        for (int k = 0; k < count; ++k) {
+            const int index = drawn_[static_cast<std::size_t>(k)].line;
+            if (heldOf(index) != nullptr) {
+                redraw[static_cast<std::size_t>(k)] = 0;
+            }
+        }
     }
     std::vector<DrawnStroke> strokes;
     if (!reused) {
-        drawStrokes(upright, pane, lay, request, strokes);
+        drawStrokes(upright, pane, lay, request, strokes, &redraw);
     }
     for (int k = 0; !reused && k < count; ++k) {
         const int index = drawn_[static_cast<std::size_t>(k)].line;
+        const std::size_t before = scene.lines.size();
+        if (const HeldLines::One* held = heldOf(index)) {
+            transformCopies_[static_cast<std::size_t>(k)] = held->transform;
+            projected.push_back(held->projected);
+            axes.push_back(held->axis);
+            windows.push_back(held->window);
+            rebind(projected.back(), axes.back(), held->transform,
+                   transformCopies_[static_cast<std::size_t>(k)]);
+            for (DrawnLine drawn : held->drawn) {
+                drawn.line = index;
+                scene.lines.push_back(std::move(drawn));
+            }
+            LegendEntry entry = held->legend;
+            entry.line = index;
+            scene.legend.push_back(std::move(entry));
+            if (held->columns.has_value()) {
+                columnMemory_[index] = *held->columns;
+            }
+            continue;
+        }
         if (drawn_[static_cast<std::size_t>(k)].kind == LineKind::Points) {
             // A scatter has no stroke to fold: its points, as dots or as an
             // image, and nothing in the vectors the lines' crosshair reads.
@@ -3404,9 +3592,8 @@ Scene Figure::compose(const SceneRequest& request)
             }
             scene.lines.push_back(std::move(dots));
             scene.legend.push_back(std::move(entry));
-            continue;
         }
-        if (shaped(drawn_[static_cast<std::size_t>(k)].kind)) {
+        else if (shaped(drawn_[static_cast<std::size_t>(k)].kind)) {
             // A path and the kinds after it: drawn, read and picked by what
             // they are (FigureKinds.cpp), and nothing in the vectors the
             // lines' crosshair reads.
@@ -3423,16 +3610,21 @@ Scene Figure::compose(const SceneRequest& request)
             entry.colour = lineColour(index, k);
             scene.lines.push_back(std::move(shape));
             scene.legend.push_back(std::move(entry));
-            continue;
         }
-        DrawnStroke& stroke = strokes[static_cast<std::size_t>(k)];
-        projected.push_back(stroke.line);
-        axes.push_back(stroke.axis);
-        windows.push_back(stroke.window);
-        std::move(stroke.drawn.begin(), stroke.drawn.end(), std::back_inserter(scene.lines));
-        scene.legend.push_back(std::move(stroke.legend));
-        if (stroke.columns.has_value()) {
-            columnMemory_[index] = std::move(*stroke.columns);
+        else {
+            DrawnStroke& stroke = strokes[static_cast<std::size_t>(k)];
+            projected.push_back(stroke.line);
+            axes.push_back(stroke.axis);
+            windows.push_back(stroke.window);
+            std::move(stroke.drawn.begin(), stroke.drawn.end(), std::back_inserter(scene.lines));
+            scene.legend.push_back(std::move(stroke.legend));
+            if (stroke.columns.has_value()) {
+                columnMemory_[index] = std::move(*stroke.columns);
+            }
+        }
+        const std::uint64_t stamp = stampOf(index);
+        for (std::size_t i = before; i < scene.lines.size(); ++i) {
+            scene.lines[i].stamp = stamp;
         }
     }
     if (avoided && !reused) {
@@ -3447,6 +3639,7 @@ Scene Figure::compose(const SceneRequest& request)
         }
         HeldLines& held = *heldLines_;
         held.generation = linesNow;
+        held.viewStamp = viewStamp_;
         held.geometry = want;
         held.projected = projected;
         held.axes = axes;
@@ -3456,6 +3649,51 @@ Scene Figure::compose(const SceneRequest& request)
         held.inked = inked_;
         held.labelled = labelled_;
         held.busy = busy;
+        held.ones.clear();
+        held.ones.reserve(static_cast<std::size_t>(count));
+        std::size_t drawnAt = 0;
+        for (int k = 0; k < count; ++k) {
+            const int index = drawn_[static_cast<std::size_t>(k)].line;
+            HeldLines::One one;
+            one.id = source().lineId(index);
+            one.dataGeneration = source().lineGeneration(index);
+            one.lineStamp = index >= 0 && static_cast<std::size_t>(index) < lineStamp_.size()
+                                ? lineStamp_[static_cast<std::size_t>(index)]
+                                : 1;
+            one.projected = projected[static_cast<std::size_t>(k)];
+            one.axis = axes[static_cast<std::size_t>(k)];
+            one.window = windows[static_cast<std::size_t>(k)];
+            one.legend = scene.legend[static_cast<std::size_t>(k)];
+            if (static_cast<std::size_t>(k) < transformCopies_.size()) {
+                one.transform = transformCopies_[static_cast<std::size_t>(k)];
+                retarget(one.projected.values, transformCopies_[static_cast<std::size_t>(k)].values,
+                         one.transform.values);
+                retarget(one.projected.xs, transformCopies_[static_cast<std::size_t>(k)].xs,
+                         one.transform.xs);
+                retarget(one.axis.values, transformCopies_[static_cast<std::size_t>(k)].axis,
+                         one.transform.axis);
+                retarget(one.axis.closerValues, transformCopies_[static_cast<std::size_t>(k)].closer,
+                         one.transform.closer);
+            }
+            while (drawnAt < scene.lines.size() && scene.lines[drawnAt].line == index) {
+                one.drawn.push_back(scene.lines[drawnAt]);
+                ++drawnAt;
+            }
+            // After a sort the casing and the line still share the number, but
+            // they need not sit together: take every drawing of this line.
+            if (one.drawn.empty()) {
+                for (const DrawnLine& drawn : scene.lines) {
+                    if (drawn.line == index) {
+                        one.drawn.push_back(drawn);
+                    }
+                }
+            }
+            const auto memory = columnMemory_.find(index);
+            if (memory != columnMemory_.end()) {
+                one.columns = memory->second;
+            }
+            held.ones.push_back(std::move(one));
+        }
     }
     // The legend's rows: a line without one has none, and the lines of a group
     // share the first's, named for the group.
@@ -3480,14 +3718,40 @@ Scene Figure::compose(const SceneRequest& request)
         scene.legend = std::move(rows);
     }
     // A line the pointer does not find is drawn over the lines it does: a
-    // preview over what it previews. An emphasised line is drawn over both.
-    // The legend keeps the lines' order.
+    // preview over what it previews. An emphasised or front line is drawn over
+    // both. The legend keeps the lines' order.
     const auto rank = [&](const DrawnLine& line) {
         const LineSettings own = lineSettings(line.line);
-        return own.emphasised ? 2 : own.pickable ? 0 : 1;
+        return own.emphasised || own.front ? 2 : own.pickable ? 0 : 1;
     };
     std::stable_sort(scene.lines.begin(), scene.lines.end(),
                      [&](const DrawnLine& a, const DrawnLine& b) { return rank(a) < rank(b); });
+    if (!request.picture) {
+        pickBars_.clear();
+        const auto take = [&](const DrawnLine& drawn) {
+            if (drawn.casing || drawn.bars.size() < 2 || !lineSettings(drawn.line).pickable) {
+                return;
+            }
+            pickBars_.push_back(PickBars{drawn.line, drawn.bars});
+        };
+        if (reused && heldLines_ != nullptr) {
+            std::vector<DrawnLine> held;
+            for (const HeldLines::One& one : heldLines_->ones) {
+                held.insert(held.end(), one.drawn.begin(), one.drawn.end());
+            }
+            std::stable_sort(held.begin(), held.end(),
+                             [&](const DrawnLine& a, const DrawnLine& b) { return rank(a) < rank(b); });
+            for (const DrawnLine& drawn : held) {
+                take(drawn);
+            }
+        }
+        else {
+            for (const DrawnLine& drawn : scene.lines) {
+                take(drawn);
+            }
+        }
+        pickStamp_ = linesNow;
+    }
 
     // --- what is painted, as marks -----------------------------------------------
     // Positions are whole pixels wherever the viewer's frame rounds them
@@ -4110,6 +4374,63 @@ Scene Figure::compose(const SceneRequest& request)
                     taken = Taken{static_cast<int>(k), found->x,  found->y,
                                   found->px,           found->py, found->element};
                 }
+            }
+        }
+        // A pointer in a folded bar reads that line, on the nearer edge of
+        // the envelope: the fill covers the samples of every line under it.
+        if (pickStamp_ == linesNow) {
+            std::optional<BarHit> hit;
+            for (const PickBars& drawn : pickBars_) {
+                DrawnLine line;
+                line.line = drawn.line;
+                line.bars = drawn.bars;
+                if (const std::optional<BarHit> one = barIn(line, pointer_->x(), pointer_->y())) {
+                    hit = one;
+                }
+            }
+            if (hit.has_value()) {
+                const int position = positionOf(hit->line);
+                if (position >= 0) {
+                    const bool alongY = !settings_.flipped;
+                    const double low = alongY ? hit->y0 : hit->x0;
+                    const double high = alongY ? hit->y1 : hit->x1;
+                    const double pointer = alongY ? pointer_->y() : pointer_->x();
+                    const double column = alongY ? (hit->x0 + hit->x1) / 2.0 : (hit->y0 + hit->y1) / 2.0;
+                    const double dLow = std::abs(pointer - low);
+                    const double dHigh = std::abs(pointer - high);
+                    bool highEdge = dHigh < dLow;
+                    constexpr double kHold = 4.0;
+                    if (barHold_.line == hit->line && std::abs(barHold_.column - column) < 0.75) {
+                        const double held = barHold_.high ? dHigh : dLow;
+                        const double other = barHold_.high ? dLow : dHigh;
+                        if (other + kHold >= held) {
+                            highEdge = barHold_.high;
+                        }
+                    }
+                    barHold_ = BarHold{hit->line, column, highEdge};
+                    const double edge = highEdge ? high : low;
+                    const double edgeX = alongY ? pointer_->x() : edge;
+                    const double edgeY = alongY ? edge : pointer_->y();
+                    const std::optional<Point> data = dataAt(edgeX, edgeY, hit->line);
+                    double sampleX = data.has_value() ? data->x() : 0.0;
+                    double sampleY = data.has_value() ? data->y() : 0.0;
+                    long long element = -1;
+                    if (position < static_cast<int>(projected.size())) {
+                        const std::optional<NearestSample> found = nearestSample(
+                            std::span<const PlotLine>(&projected[static_cast<std::size_t>(position)], 1),
+                            std::span<const PlotAxis>(&axes[static_cast<std::size_t>(position)], 1),
+                            pane, edgeX - a.x, edgeY - a.y);
+                        if (found.has_value()) {
+                            sampleX = found->x;
+                            sampleY = found->y;
+                            element = found->element;
+                        }
+                    }
+                    taken = Taken{position, sampleX, sampleY, edgeX - a.x, edgeY - a.y, element};
+                }
+            }
+            else {
+                barHold_ = BarHold{};
             }
         }
     }
@@ -5022,8 +5343,17 @@ std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool p
     std::optional<Picked> best;
     double bestDistance = reach * reach;
     bool covered = false;
-    for (std::size_t k = 0; k < drawn_.size(); ++k) {
-        const int index = drawn_[k].line;
+    std::vector<int> order(drawn_.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        const auto rank = [&](int at) {
+            const LineSettings own = lineSettings(drawn_[static_cast<std::size_t>(at)].line);
+            return own.emphasised || own.front ? 2 : own.pickable ? 0 : 1;
+        };
+        return rank(a) < rank(b);
+    });
+    for (const int k : order) {
+        const int index = drawn_[static_cast<std::size_t>(k)].line;
         if (!lineSettings(index).pickable) {
             continue;
         }
@@ -5077,7 +5407,57 @@ std::optional<Picked> Figure::pointAt(double px, double py, double reach, bool p
             best = Picked{index, found->element, found->x, found->y};
         }
     }
+    if (!pointsOnly && !covered) {
+        if (const std::optional<std::array<double, 5>> hit = barAt(px, py)) {
+            const int line = static_cast<int>((*hit)[0]);
+            const bool alongY = !settings_.flipped;
+            const double low = alongY ? (*hit)[3] : (*hit)[1];
+            const double high = alongY ? (*hit)[4] : (*hit)[2];
+            const double pointer = alongY ? py : px;
+            const double edge = std::abs(pointer - high) < std::abs(pointer - low) ? high : low;
+            const double edgeX = alongY ? px : edge;
+            const double edgeY = alongY ? edge : py;
+            const int position = positionOf(line);
+            if (position >= 0) {
+                PlotLine drawn = source().drawLine(line);
+                const LineWindow window = windowOf(position);
+                drawnIn(drawn, window);
+                PlotAxis axis = source().drawAxis(line);
+                TransformCopy copy;
+                applyLineTransform(line, drawn, axis, copy);
+                const std::optional<NearestSample> found = nearestSample(
+                    std::span<const PlotLine>(&drawn, 1), std::span<const PlotAxis>(&axis, 1), pane,
+                    edgeX - lay.area.x, edgeY - lay.area.y);
+                if (found.has_value()) {
+                    best = Picked{line, found->element, found->x, found->y};
+                }
+                else if (const std::optional<Point> data = dataAt(edgeX, edgeY, line)) {
+                    best = Picked{line, -1, data->x(), data->y()};
+                }
+            }
+        }
+    }
     return best;
+}
+
+std::optional<std::array<double, 5>> Figure::barAt(double px, double py)
+{
+    if (pickStamp_ == 0 || pickStamp_ != linesGeneration()) {
+        return std::nullopt;
+    }
+    std::optional<BarHit> hit;
+    for (const PickBars& drawn : pickBars_) {
+        DrawnLine line;
+        line.line = drawn.line;
+        line.bars = drawn.bars;
+        if (const std::optional<BarHit> one = barIn(line, px, py)) {
+            hit = one;
+        }
+    }
+    if (!hit.has_value()) {
+        return std::nullopt;
+    }
+    return std::array<double, 5>{static_cast<double>(hit->line), hit->x0, hit->x1, hit->y0, hit->y1};
 }
 
 void Figure::scaleLine(int line, double py, double factor)
@@ -5580,6 +5960,7 @@ std::string Figure::state(bool withLines) const
             .set("shift", Value::of(line.shift))
             .set("pickable", Value::of(line.pickable))
             .set("emphasised", Value::of(line.emphasised))
+            .set("front", Value::of(line.front))
             .set("marker", Value::of(std::string(markerShapeName(line.marker))))
             .set("markerFilled", Value::of(line.markerFilled))
             .set("markerSize", Value::of(line.markerSize))
@@ -5595,6 +5976,9 @@ std::string Figure::state(bool withLines) const
         }
         if (line.axisGroup != 0) {
             one.set("axisGroup", Value::of(static_cast<double>(line.axisGroup)));
+        }
+        if (line.axisOrder != 0) {
+            one.set("axisOrder", Value::of(static_cast<double>(line.axisOrder)));
         }
         if (line.xFactor != 1.0) {
             one.set("xFactor", Value::of(line.xFactor));
@@ -5870,6 +6254,7 @@ bool Figure::restore(const std::string& text)
             line.axisFixed = one.boolOr("axisFixed", line.axisFixed);
             line.axisLabel = one.textOr("axisLabel", line.axisLabel);
             line.axisGroup = static_cast<int>(one.numberOr("axisGroup", line.axisGroup));
+            line.axisOrder = static_cast<int>(one.numberOr("axisOrder", line.axisOrder));
             line.ownXAxis = one.boolOr("ownXAxis", false);
             line.xAxisLabel = one.textOr("xAxisLabel", {});
             line.xAxisClock = one.boolOr("xAxisClock", false);
@@ -5881,6 +6266,7 @@ bool Figure::restore(const std::string& text)
             line.yOffset = one.numberOr("yOffset", one.numberOr("offset", line.yOffset));
             line.pickable = one.boolOr("pickable", line.pickable);
             line.emphasised = one.boolOr("emphasised", line.emphasised);
+            line.front = one.boolOr("front", line.front);
             (void)markerShapeOf(one.textOr("marker", markerShapeName(line.marker)), line.marker);
             line.markerFilled = one.boolOr("markerFilled", line.markerFilled);
             line.markerSize = std::max(0.0, one.numberOr("markerSize", line.markerSize));

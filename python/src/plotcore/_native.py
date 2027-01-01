@@ -31,7 +31,7 @@ from ctypes import (
 )
 from pathlib import Path
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 
 
 class Rgba(Structure):

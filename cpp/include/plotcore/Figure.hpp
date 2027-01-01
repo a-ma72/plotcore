@@ -565,6 +565,9 @@ struct LineSettings
     /// column and one name. Nought with `ownAxis` is the older axis of this
     /// line alone; nought without it is the common axis.
     int axisGroup = 0;
+    /// Where this side axis stands among the others, left to right. Nought
+    /// keeps the order of the lines.
+    int axisOrder = 0;
     /// On an x axis of its own, as `ownAxis` is of y: what the line alone
     /// spans, on the scale of the figure's x, zoomed by the common axis's
     /// share and numbered in the line's colour under the pane. For lines that
@@ -614,6 +617,9 @@ struct LineSettings
     /// else dimmed for it: what `highlighted` does for a series, for one line,
     /// without taking anything from the others.
     bool emphasised = false;
+    /// Drawn last, at the line's own width: a chosen curve in front, with its
+    /// casing, without thickening a folded stroke.
+    bool front = false;
     /// What its points, or its samples when they are marked, are drawn as
     /// (Markers.hpp), whether a circle, a square or a diamond is filled, and
     /// how wide across it is in pixels -- 0 for FigureStyle::markerSize.
@@ -989,6 +995,9 @@ struct DrawnLine
     /// The edge around the line after this one (LineSettings::casing), which
     /// it has the number of: painted as a line is, and not a line to read.
     bool casing = false;
+    /// What this drawing of the line is at: a host that keeps the shapes of a
+    /// line paints them again while this is what it was.
+    std::uint64_t stamp = 0;
 };
 
 /// One row of the legend: a swatch from `from` to `to`, and the name set in
@@ -1416,9 +1425,11 @@ public:
     [[nodiscard]] std::optional<Point> pixelAt(double x, double y, int line = -1);
 
     /// The line drawn nearest (`px`, `py`), within `reach` pixels, or -1.
+    /// A pointer inside a folded bar hits that line, the front one of any.
     [[nodiscard]] int lineAt(double px, double py, double reach = 12.0);
     /// What is under (`px`, `py`): the point of a scatter whose dot covers it,
-    /// the last drawn of any -- or else the point or sample nearest it, within
+    /// the last drawn of any -- or a folded bar that covers it, on the nearer
+    /// edge of its envelope -- or else the point or sample nearest it, within
     /// `reach` pixels. `pointsOnly` asks of the scatters alone.
     [[nodiscard]] std::optional<Picked> pointAt(double px, double py, double reach = 12.0,
                                                 bool pointsOnly = false);
@@ -1551,7 +1562,8 @@ private:
     [[nodiscard]] Scene compose(const SceneRequest& request);
     /// What a frame draws of each line that is one: the others are empty.
     void drawStrokes(const PlotView& upright, const PlotView& pane, const Layout& layout,
-                     const SceneRequest& request, std::vector<DrawnStroke>& out) const;
+                     const SceneRequest& request, std::vector<DrawnStroke>& out,
+                     const std::vector<char>* redraw = nullptr) const;
     /// ...and of the one at `position`. Lines are drawn at once on several
     /// threads, so what one leaves for the next frame is in `out` as well.
     void drawStroke(int position, const PlotView& upright, const PlotView& pane,
@@ -1788,6 +1800,23 @@ private:
     Button bandWith_ = Button::Right;
     bool controlClick_ = false;
     std::optional<Point> pointer_;
+    /// The envelope edge a folded bar last read, kept while the pointer stays
+    /// in that column of that line.
+    struct BarHold
+    {
+        int line = -1;
+        double column = 0.0;
+        bool high = false;
+    };
+    BarHold barHold_;
+    /// Bars of the last pane scene, front last, for a pick that is not a scene.
+    struct PickBars
+    {
+        int line = -1;
+        std::vector<Point> bars;
+    };
+    std::vector<PickBars> pickBars_;
+    std::uint64_t pickStamp_ = 0;
     /// What generation() and linesGeneration() count: every change to the
     /// figure, every move of the pointer, and what each answer was last made
     /// of -- so that asking twice with nothing between answers the same.
@@ -1799,9 +1828,21 @@ private:
     mutable std::uint64_t seenSource_ = 0;
     mutable std::uint64_t seenLines_ = 0;
     mutable std::uint64_t seenPointer_ = 0;
+    /// Moves when the view, the size or a figure setting changes: every line
+    /// is drawn again. A line's own settings move `lineStamp_` instead.
+    std::uint64_t viewStamp_ = 1;
+    std::vector<std::uint64_t> lineStamp_;
     long long linesDrawn_ = 0;
     /// A change to the figure: everything drawn may differ.
-    void touched() { ++version_; }
+    void touched()
+    {
+        ++version_;
+        ++viewStamp_;
+    }
+    /// A change to one line: the others may keep the drawing they have.
+    void touchedLine(int line);
+    /// What a drawing of `line` is at, for a host that keeps its shapes.
+    [[nodiscard]] std::uint64_t stampOf(int line) const;
     /// What the last scene that drew its lines left for the rest of a scene,
     /// kept for one that leaves them out (SceneRequest::linesHeld).
     struct HeldLines;
@@ -1817,6 +1858,8 @@ private:
         std::vector<double> closer;
     };
     mutable std::vector<TransformCopy> transformCopies_;
+    /// The front bar under (`px`, `py`) of the last pane scene, if any.
+    [[nodiscard]] std::optional<std::array<double, 5>> barAt(double px, double py);
     [[nodiscard]] double mapX(int line, double x) const;
     [[nodiscard]] double mapY(int line, double y) const;
     [[nodiscard]] double unmapX(int line, double x) const;

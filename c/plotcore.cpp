@@ -383,6 +383,7 @@ const Field<bool LineSettings::*> kLineBools[] = {
     {"pickable", &LineSettings::pickable},
     {"legend", &LineSettings::legend},
     {"emphasised", &LineSettings::emphasised},
+    {"front", &LineSettings::front},
     {"markerFilled", &LineSettings::markerFilled},
     {"colourByValue", &LineSettings::colourByValue},
     {"steps", &LineSettings::steps},
@@ -1806,6 +1807,28 @@ plotcore_status plotcore_set_line_number(plotcore_figure* figure, int32_t line, 
     if (!std::isfinite(value) && !missing) {
         return fail(PLOTCORE_ERROR_ARGUMENT, "a setting is a finite number");
     }
+    if (name != nullptr && std::string_view(name) == "axisGroup") {
+        if (value < 0.0 || value != std::floor(value)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "an axis group is nought, or a whole number above it");
+        }
+        return guarded([&] {
+            LineSettings settings = figure->figure.lineSettings(line);
+            settings.axisGroup = static_cast<int>(value);
+            figure->figure.setLineSettings(line, settings);
+            return PLOTCORE_OK;
+        });
+    }
+    if (name != nullptr && std::string_view(name) == "axisOrder") {
+        if (value < 0.0 || value != std::floor(value)) {
+            return fail(PLOTCORE_ERROR_ARGUMENT, "an axis order is nought, or a whole number above it");
+        }
+        return guarded([&] {
+            LineSettings settings = figure->figure.lineSettings(line);
+            settings.axisOrder = static_cast<int>(value);
+            figure->figure.setLineSettings(line, settings);
+            return PLOTCORE_OK;
+        });
+    }
     const auto* field = find(kLineNumbers, name);
     if (field == nullptr) {
         return noSetting(name);
@@ -2401,6 +2424,18 @@ plotcore_status plotcore_get_line_number(const plotcore_figure* figure, int32_t 
 {
     PLOTCORE_NEED_LINE(figure, line)
     return guarded([&]() -> plotcore_status {
+        if (name != nullptr && std::string_view(name) == "axisGroup") {
+            if (value != nullptr) {
+                *value = figure->figure.lineSettings(line).axisGroup;
+            }
+            return PLOTCORE_OK;
+        }
+        if (name != nullptr && std::string_view(name) == "axisOrder") {
+            if (value != nullptr) {
+                *value = figure->figure.lineSettings(line).axisOrder;
+            }
+            return PLOTCORE_OK;
+        }
         const auto* field = find(kLineNumbers, name);
         if (field == nullptr) {
             return noSetting(name);
@@ -3288,6 +3323,11 @@ int32_t plotcore_scene_line_casing(const plotcore_scene* scene, int64_t index)
                                                                                                 : 0;
 }
 
+uint64_t plotcore_scene_line_stamp(const plotcore_scene* scene, int64_t index)
+{
+    return hasDrawn(scene, index) ? scene->scene.lines[static_cast<std::size_t>(index)].stamp : 0;
+}
+
 const int64_t* plotcore_scene_line_marker_elements(const plotcore_scene* scene, int64_t index)
 {
     if (!hasDrawn(scene, index)) {
@@ -3433,4 +3473,60 @@ int32_t plotcore_scene_colour_axis(const plotcore_scene* scene, double* low, dou
         *bar = rectOf(axis.box);
     }
     return 1;
+}
+
+namespace {
+
+bool numberedY(const SceneAxis& axis)
+{
+    return axis.box.width > 0.0 && axis.box.height > 0.0 && !axis.ticks.values.empty();
+}
+
+void eachYAxis(const Scene& scene, const auto& take)
+{
+    if (numberedY(scene.yAxis)) {
+        take(scene.yAxis);
+    }
+    for (const SceneAxis& side : scene.sideAxes) {
+        if (!side.ofX && side.box.width > 0.0 && side.box.height > 0.0) {
+            take(side);
+        }
+    }
+}
+
+} // namespace
+
+int64_t plotcore_scene_y_axis_count(const plotcore_scene* scene)
+{
+    if (scene == nullptr) {
+        return 0;
+    }
+    int64_t count = 0;
+    eachYAxis(scene->scene, [&](const SceneAxis&) { ++count; });
+    return count;
+}
+
+plotcore_status plotcore_scene_y_axis(const plotcore_scene* scene, int64_t index,
+                                      plotcore_y_axis* out)
+{
+    if (scene == nullptr || out == nullptr || index < 0) {
+        return fail(PLOTCORE_ERROR_ARGUMENT, "no y axis");
+    }
+    int64_t at = 0;
+    const SceneAxis* found = nullptr;
+    eachYAxis(scene->scene, [&](const SceneAxis& axis) {
+        if (at == index) {
+            found = &axis;
+        }
+        ++at;
+    });
+    if (found == nullptr) {
+        return fail(PLOTCORE_ERROR_RANGE, "no such y axis: ", std::to_string(index));
+    }
+    out->line = found->line;
+    out->group = found->group;
+    out->low = found->window.low;
+    out->high = found->window.high;
+    out->box = rectOf(found->box);
+    return PLOTCORE_OK;
 }

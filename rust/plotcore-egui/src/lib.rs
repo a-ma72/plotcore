@@ -24,6 +24,8 @@
 //! never asked for a scene from inside `ui.input(...)` or any other closure
 //! that holds it.
 
+use std::collections::HashMap;
+
 use egui::epaint::{Mesh, PathStroke, TextShape};
 use egui::{
     Color32, ColorImage, CornerRadius, Event, FontFamily, FontId, MouseWheelUnit, Painter,
@@ -125,6 +127,9 @@ struct Painted {
     strokes: Strokes,
     pixels_per_point: f32,
     shapes: Vec<Shape>,
+    /// The shapes of each drawing, found by its stamp: a line whose stamp is
+    /// what it was is painted from these rather than meshed again.
+    held: HashMap<(u64, bool), Vec<Shape>>,
 }
 
 /// What a wheel notch is in egui's units, as Qt counts it: 120 eighths of a
@@ -435,9 +440,24 @@ impl PlotView {
                     // the ones held, and go on being.
                     scene.lines = self.last.take().map(|last| last.lines).unwrap_or_default();
                 }
-                let shapes = match self.painted.take() {
-                    Some(painted) if kept && placed(&painted) => painted.shapes,
-                    _ => line_shapes(&painter, offset, &scene, strokes, &mut self.pictures),
+                let (shapes, held) = match self.painted.take() {
+                    Some(painted) if kept && placed(&painted) => (painted.shapes, painted.held),
+                    Some(painted) if placed(&painted) => line_shapes_held(
+                        &painter,
+                        offset,
+                        &scene,
+                        strokes,
+                        &mut self.pictures,
+                        &painted.held,
+                    ),
+                    _ => line_shapes_held(
+                        &painter,
+                        offset,
+                        &scene,
+                        strokes,
+                        &mut self.pictures,
+                        &HashMap::new(),
+                    ),
                 };
                 self.painted = Some(Painted {
                     generation: self.figure.generation(),
@@ -446,6 +466,7 @@ impl PlotView {
                     strokes,
                     pixels_per_point,
                     shapes,
+                    held,
                 });
                 self.last = Some(scene);
             }
@@ -848,6 +869,107 @@ pub fn line_shapes(
     shapes
 }
 
+/// The same shapes as [`line_shapes`], each drawing kept by its stamp: a line
+/// whose stamp is what it was is taken from `held` rather than meshed again.
+/// Maps and scatter images stay on the whole-scene path, whose textures are
+/// numbered in the order they are painted.
+fn line_shapes_held(
+    painter: &Painter,
+    offset: Vec2,
+    scene: &Scene,
+    strokes: Strokes,
+    pictures: &mut Pictures,
+    held: &HashMap<(u64, bool), Vec<Shape>>,
+) -> (Vec<Shape>, HashMap<(u64, bool), Vec<Shape>>) {
+    let pictured = scene.lines.iter().any(|line| line.image.is_some());
+    if pictured {
+        return (line_shapes(painter, offset, scene, strokes, pictures), HashMap::new());
+    }
+    let mut next = HashMap::new();
+    let mut areas = Vec::new();
+    let mut lines = Vec::new();
+    for line in &scene.lines {
+        let key = (line.stamp, line.casing);
+        let shapes = if line.stamp != 0 { held.get(&key).cloned() } else { None }
+            .unwrap_or_else(|| shapes_of_line(painter, offset, line, strokes));
+        next.insert(key, shapes.clone());
+        if line.fill.alpha > 0.0 && !line.area.is_empty() {
+            areas.push(area_of_line(offset, line));
+        }
+        lines.extend(shapes);
+    }
+    let mut shapes = areas;
+    shapes.extend(lines);
+    (shapes, next)
+}
+
+fn area_of_line(offset: Vec2, line: &DrawnLine) -> Shape {
+    let mut areas = Mesh::default();
+    let fill = colour(line.fill);
+    for p in &line.area {
+        areas.colored_vertex(pos(offset, p[0], p[1]), fill);
+    }
+    areas.indices = (0..areas.vertices.len() as u32).collect();
+    Shape::mesh(areas)
+}
+
+fn shapes_of_line(
+    painter: &Painter,
+    offset: Vec2,
+    line: &DrawnLine,
+    strokes: Strokes,
+) -> Vec<Shape> {
+    let mut shapes = Vec::new();
+    let mut mesh = Mesh::default();
+    reserve_for(&mut mesh, std::slice::from_ref(line), strokes);
+    let done = |mesh: &mut Mesh, shapes: &mut Vec<Shape>| {
+        if !mesh.vertices.is_empty() {
+            shapes.push(Shape::mesh(std::mem::take(mesh)));
+        }
+    };
+    let ink = colour(line.colour);
+    let at = |p: [f64; 2]| if line.shades.is_empty() { ink } else { colour(line.colour_at(p)) };
+    if !line.bars.is_empty() {
+        bars_into(&mut mesh, line, offset, painter.pixels_per_point());
+    }
+    match strokes {
+        Strokes::Triangles => {
+            let first = mesh.vertices.len() as u32;
+            for p in &line.triangles {
+                mesh.colored_vertex(pos(offset, p[0], p[1]), at(*p));
+            }
+            mesh.indices.extend(first..mesh.vertices.len() as u32);
+        }
+        Strokes::Feathered => {
+            if !line.runs.is_empty() {
+                done(&mut mesh, &mut shapes);
+            }
+            for run in &line.runs {
+                let points: Vec<Pos2> = run.iter().map(|p| pos(offset, p[0], p[1])).collect();
+                shapes.push(Shape::line(points, stroke_of(line, offset)));
+            }
+        }
+    }
+    if !line.markers.is_empty() {
+        done(&mut mesh, &mut shapes);
+    }
+    let own = line.marker_colours.len() == line.markers.len();
+    for (k, m) in line.markers.iter().enumerate() {
+        let fill = if own { colour(line.marker_colours[k]) } else { ink };
+        marker_shapes(
+            &mut shapes,
+            pos(offset, m[0], m[1]),
+            line.marker_shape,
+            line.marker_filled,
+            line.marker_radius,
+            line.marker_edge,
+            fill,
+        );
+    }
+    done(&mut mesh, &mut shapes);
+    shapes
+}
+
 /// Make room in `mesh` for the first of `lines` and those after it that go into
 /// the same one, so that it is made once and not grown.
 fn reserve_for(mesh: &mut Mesh, lines: &[DrawnLine], strokes: Strokes) {
@@ -1140,11 +1262,13 @@ mod tests {
         let ctx = egui::Context::default();
         let dense = |of: f64| (0..200_000).map(|i| (i as f64 * of).sin()).collect::<Vec<_>>();
         let few = || (0..40).map(|i| (f64::from(i) * 0.2).sin()).collect::<Vec<_>>();
-        // The one in the middle is a stroke, which egui makes the triangles of or plotcore does.
+        // Each line is its own mesh, so a later frame can keep the ones whose
+        // stamp did not move. The one in the middle is a stroke, which egui
+        // makes the triangles of or plotcore does.
         for (middle, strokes, meshes) in [
-            (dense(0.9), Strokes::Triangles, 1),
-            (dense(0.9), Strokes::Feathered, 1),
-            (few(), Strokes::Triangles, 1),
+            (dense(0.9), Strokes::Triangles, 3),
+            (dense(0.9), Strokes::Feathered, 3),
+            (few(), Strokes::Triangles, 3),
             (few(), Strokes::Feathered, 2),
         ] {
             let step = 200_000.0 / middle.len() as f64;
@@ -1588,6 +1712,25 @@ mod tests {
         view.figure.set_bool("markers", false).unwrap();
         frame(&ctx, &mut view, vec![]);
         assert_eq!(view.figure.lines_drawn(), drawn + 1);
+    }
+
+    #[test]
+    fn highlighting_one_line_keeps_the_other_lines_stamp() {
+        let ctx = egui::Context::default();
+        let values: Vec<f64> = (0..300).map(|i| 10.0 + 0.5 * f64::from(i)).collect();
+        let mut view = view_of(&[values.clone(), values.iter().map(|v| v * 2.0).collect()]);
+        frame(&ctx, &mut view, vec![]);
+        let stamp = view.last_scene().unwrap().lines[1].stamp;
+        assert_ne!(stamp, 0);
+        view.figure.set_line_bool(0, "front", true).unwrap();
+        view.figure
+            .set_line_casing(0, Some((plotcore::Rgba::new(1.0, 1.0, 1.0, 1.0), 0.75)))
+            .unwrap();
+        frame(&ctx, &mut view, vec![]);
+        let scene = view.last_scene().unwrap();
+        assert_eq!(scene.lines.last().unwrap().line, 0);
+        let held = scene.lines.iter().find(|line| line.line == 1).expect("line 1");
+        assert_eq!(held.stamp, stamp);
     }
 
     /// A frame, and egui's own triangles of it, which is where a shape no

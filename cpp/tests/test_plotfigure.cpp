@@ -1569,13 +1569,30 @@ public:
     }
     void focus(const GestureFocus& focus) override { focused.push_back(focus); }
     void clearFocus() override { ++cleared; }
-    PlotLine drawLine(int line) const override { return plot_.drawLine(of(line)); }
+    PlotLine drawLine(int line) const override
+    {
+        ++draws;
+        drawn.push_back(line);
+        return plot_.drawLine(of(line));
+    }
     PlotAxis drawAxis(int line) const override { return plot_.drawAxis(of(line)); }
+    std::uint64_t generation() const override { return tell ? plot_.generation() : 0; }
+    std::uint64_t lineGeneration(int line) const override
+    {
+        return tell ? plot_.lineGeneration(of(line)) : 0;
+    }
+    std::uint64_t lineId(int line) const override
+    {
+        return tell ? plot_.lineId(of(line)) : static_cast<std::uint64_t>(line) + 1;
+    }
 
     int seriesOffset = 0;
     mutable int extents = 0;
     mutable int xExtents = 0;
+    mutable int draws = 0;
+    mutable std::vector<int> drawn;
     int news = 0;
+    bool tell = false;
     std::vector<GestureFocus> focused;
     int cleared = 0;
 
@@ -2732,6 +2749,34 @@ TEST_CASE("on a display of two, a stroke is two device columns and a bar is one"
     // Two device columns tall at the step: as wide as the flat stretches are
     // thick, so a steep part of a line is not thinner than a level one.
     REQUIRE(tall == 2);
+}
+
+TEST_CASE("a stroke of one and a half stays one column of bars", "[bars]")
+{
+    // The viewer draws at 1.5. Rounding that up to two columns made every
+    // folded peak a bar twice as wide, which looked like pixel bars simply
+    // drawn thicker.
+    std::vector<double> values(400000, 0.0);
+    for (std::size_t i = 200000; i < values.size(); ++i) {
+        values[i] = 1.0;
+    }
+    Barred barred(values);
+    LineSettings own;
+    own.width = 1.5;
+    barred.figure.setLineSettings(barred.line, own);
+    const Scene scene = barred.figure.scene();
+    const std::vector<Point>& bars = scene.lines[0].bars;
+    int tall = 0;
+    for (std::size_t c = 0; c < bars.size(); c += 2) {
+        const double height = bars[c + 1].y() - bars[c].y();
+        if (height > 50.0) {
+            ++tall;
+        }
+        else {
+            REQUIRE(height == Approx(1.5));
+        }
+    }
+    REQUIRE(tall == 1);
 }
 
 TEST_CASE("past a line's share of the vertices a line is stroked", "[bars]")
@@ -6356,6 +6401,71 @@ TEST_CASE("an emphasised line is drawn last, wide and whole, and dims nothing el
     CHECK(listed.legend.front().line == 0);
 }
 
+TEST_CASE("a front line is drawn last at its own width, and a held line is not folded again",
+          "[figure][highlight]")
+{
+    Figure figure = figureOf({{0.0, 1.0, 0.0, 1.0}, {1.0, 0.0, 1.0, 0.0}});
+    const Scene before = figure.scene();
+    REQUIRE(before.lines.size() == 2);
+    const double width = before.lines.front().width;
+    const std::uint64_t stamp1 = before.lines.back().stamp;
+    REQUIRE(stamp1 != 0);
+
+    LineSettings own = figure.lineSettings(0);
+    own.front = true;
+    own.casing = Rgba::of(1.0, 1.0, 1.0);
+    own.casingWidth = 0.75;
+    figure.setLineSettings(0, own);
+    const Scene after = figure.scene();
+    REQUIRE(after.lines.size() == 3);
+    CHECK(after.lines.back().line == 0);
+    CHECK_FALSE(after.lines.back().casing);
+    CHECK(after.lines.back().width == Approx(width));
+    CHECK(after.lines[after.lines.size() - 2].casing);
+    const auto held = std::find_if(after.lines.begin(), after.lines.end(),
+                                   [](const DrawnLine& line) { return line.line == 1; });
+    REQUIRE(held != after.lines.end());
+    CHECK(held->stamp == stamp1);
+    CHECK(held->triangles == before.lines.back().triangles);
+
+    own.front = false;
+    own.casingWidth = 0.0;
+    figure.setLineSettings(0, own);
+    const Scene again = figure.scene();
+    REQUIRE(again.lines.size() == 2);
+    CHECK(again.lines.front().line == 0);
+    CHECK(again.lines.back().line == 1);
+}
+
+TEST_CASE("highlighting or adding a line folds only the lines that changed", "[figure][generation]")
+{
+    const std::vector<double> first = walk(40000);
+    const std::vector<double> second = walk(40000, 13);
+    Plot plot;
+    plot.addLine(first.data(), static_cast<long long>(first.size()), "line 0");
+    plot.addLine(second.data(), static_cast<long long>(second.size()), "line 1");
+    CountingSource source(plot);
+    source.tell = true;
+    Figure figure = figureOver(source);
+    (void)figure.scene();
+    REQUIRE(source.draws == 2);
+
+    LineSettings own = figure.lineSettings(0);
+    own.front = true;
+    own.casing = Rgba::of(1.0, 1.0, 1.0);
+    own.casingWidth = 0.75;
+    figure.setLineSettings(0, own);
+    source.drawn.clear();
+    (void)figure.scene();
+    CHECK(source.drawn == std::vector<int>{0});
+
+    const std::vector<double> third = walk(1000, 7);
+    plot.addLine(third.data(), static_cast<long long>(third.size()), "line 2");
+    source.drawn.clear();
+    (void)figure.scene();
+    CHECK(std::find(source.drawn.begin(), source.drawn.end(), 2) != source.drawn.end());
+}
+
 TEST_CASE("a focus on a line held coarser than its elements and with no reader rings nothing",
           "[figure][selection]")
 {
@@ -8416,6 +8526,28 @@ TEST_CASE("a line drawn as bars is coloured as its stroke is", "[figure]")
     }
 }
 
+TEST_CASE("an edge around folded bars reaches past their sides as well as their ends", "[figure][bars]")
+{
+    Barred barred(walk(40000));
+    LineSettings line = barred.figure.lineSettings(barred.line);
+    line.casing = Rgba::of(1.0, 1.0, 1.0);
+    line.casingWidth = 0.75;
+    barred.figure.setLineSettings(barred.line, line);
+    const Scene scene = barred.figure.scene();
+    REQUIRE(scene.lines.size() == 2);
+    const DrawnLine& edge = scene.lines[0];
+    const DrawnLine& drawn = scene.lines[1];
+    REQUIRE(edge.casing);
+    REQUIRE_FALSE(drawn.casing);
+    REQUIRE(edge.bars.size() == drawn.bars.size());
+    REQUIRE(drawn.bars.size() >= 4);
+    CHECK(edge.bars.front().x() < drawn.bars.front().x());
+    CHECK(edge.bars[1].x() > drawn.bars[1].x());
+    CHECK(edge.bars.front().y() < drawn.bars.front().y());
+    CHECK(edge.bars[1].y() > drawn.bars[1].y());
+    CHECK(edge.bars.back().x() > drawn.bars.back().x());
+}
+
 TEST_CASE("an edge around a line is the line again, wider and under it", "[figure]")
 {
     Figure figure = figureOf({{0.0, 4.0, 1.0}, {3.0, 2.0, 1.0}});
@@ -8439,6 +8571,28 @@ TEST_CASE("an edge around a line is the line again, wider and under it", "[figur
     CHECK(edge.runs == drawn.runs);
     CHECK(edge.markers.empty());
     CHECK(edge.triangles.size() == drawn.triangles.size());
+}
+
+TEST_CASE("an edge around a line with markers has those markers, larger", "[figure]")
+{
+    Figure figure = figureOf({{0.0, 4.0, 1.0}, {3.0, 2.0, 1.0}});
+    FigureSettings settings = figure.settings();
+    settings.markers = true;
+    figure.setSettings(settings);
+    LineSettings line = figure.lineSettings(1);
+    line.casing = Rgba::of(1.0, 1.0, 1.0);
+    line.casingWidth = 0.5;
+    figure.setLineSettings(1, line);
+    const Scene scene = figure.scene();
+    REQUIRE(scene.lines.size() == 3);
+    const DrawnLine& edge = scene.lines[1];
+    const DrawnLine& drawn = scene.lines[2];
+    REQUIRE(edge.casing);
+    REQUIRE_FALSE(drawn.casing);
+    REQUIRE_FALSE(drawn.markers.empty());
+    CHECK(edge.markers == drawn.markers);
+    CHECK(edge.markerRadius == Approx(drawn.markerRadius + 0.5));
+    CHECK(edge.colour == line.casing);
 }
 
 TEST_CASE("many lines drawn at once are the lines drawn one after another", "[figure][parallel]")
@@ -8527,4 +8681,37 @@ TEST_CASE("many lines drawn at once are the lines drawn one after another", "[fi
         }
     }
     CHECK(many.plot().columnsFolded() == apart.columnsFolded());
+}
+
+TEST_CASE("a pointer in a filled bar reads that line, on its nearer envelope", "[figure][adaptive]")
+{
+    // A dense noisy line fills the pane; a quiet line runs through the middle.
+    // The nearest sample of the quiet line can sit closer to a point in the
+    // fill than either edge of the noisy envelope.
+    Figure figure = figureOf({noisy(8000, 40.0), ramp(8000, 0.0, 0.0)});
+    FigureSettings settings = figure.settings();
+    settings.drawing = LineDrawing::Adaptive;
+    settings.cursor = true;
+    settings.legend = false;
+    figure.setSettings(settings);
+    const Scene drawn = figure.scene();
+    const DrawnLine& filled = drawnOf(drawn, 0);
+    REQUIRE(filled.bars.size() >= 4);
+    const Point& top = filled.bars[filled.bars.size() / 2];
+    const Point& foot = filled.bars[filled.bars.size() / 2 + 1];
+    const double midX = (top.x() + foot.x()) / 2.0;
+    const double midY = (top.y() + foot.y()) / 2.0;
+    REQUIRE(std::abs(foot.y() - top.y()) > 16.0);
+
+    figure.hover(midX, midY);
+    const Reading reading = figure.scene().reading;
+    REQUIRE(reading.valid);
+    CHECK(reading.line == 0);
+    const double toTop = std::abs(reading.at.y() - std::min(top.y(), foot.y()));
+    const double toFoot = std::abs(reading.at.y() - std::max(top.y(), foot.y()));
+    CHECK(std::min(toTop, toFoot) < 2.0);
+
+    const std::optional<Picked> picked = figure.pointAt(midX, midY, 8.0);
+    REQUIRE(picked.has_value());
+    CHECK(picked->line == 0);
 }

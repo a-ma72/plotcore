@@ -14,7 +14,7 @@
 
 use std::ffi::{c_char, c_double, c_int, c_void};
 
-pub const PLOTCORE_ABI_VERSION: i32 = 6;
+pub const PLOTCORE_ABI_VERSION: i32 = 7;
 
 pub type plotcore_status = c_int;
 pub const PLOTCORE_OK: plotcore_status = 0;
@@ -110,6 +110,16 @@ pub struct plotcore_rect {
     pub y: c_double,
     pub width: c_double,
     pub height: c_double,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct plotcore_y_axis {
+    pub line: i32,
+    pub group: i32,
+    pub low: c_double,
+    pub high: c_double,
+    pub box_: plotcore_rect,
 }
 
 #[repr(C)]
@@ -1047,6 +1057,7 @@ unsafe extern "C" {
     ) -> *const c_double;
     pub fn plotcore_scene_line_shades_across(scene: *const plotcore_scene, index: i64) -> i32;
     pub fn plotcore_scene_line_casing(scene: *const plotcore_scene, index: i64) -> i32;
+    pub fn plotcore_scene_line_stamp(scene: *const plotcore_scene, index: i64) -> u64;
     pub fn plotcore_scene_line_marker_elements(
         scene: *const plotcore_scene,
         index: i64,
@@ -1084,6 +1095,12 @@ unsafe extern "C" {
         logarithmic: *mut i32,
         bar: *mut plotcore_rect,
     ) -> i32;
+    pub fn plotcore_scene_y_axis_count(scene: *const plotcore_scene) -> i64;
+    pub fn plotcore_scene_y_axis(
+        scene: *const plotcore_scene,
+        index: i64,
+        out: *mut plotcore_y_axis,
+    ) -> plotcore_status;
 }
 
 #[cfg(test)]

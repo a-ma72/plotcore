@@ -208,6 +208,11 @@ struct Plot::Line
     std::vector<int> members;
     bool envelope = false;
     bool envelopeMean = false;
+    /// What this line's samples, time and name are at: Figure holds a drawing
+    /// of the line while this is what it was.
+    std::uint64_t dataGeneration = 1;
+    /// Stays with the line while others are added or removed.
+    std::uint64_t id = 0;
     mutable std::optional<ColumnGrid> envelopeGrid;
     mutable std::uint64_t envelopeGeneration = 0;
     mutable std::vector<BandStation> envelopeStations;
@@ -333,6 +338,30 @@ long long Plot::heldDoubles() const
     return held + pointDoubles();
 }
 
+void Plot::note(Line& line)
+{
+    ++generation_;
+    line.dataGeneration = generation_;
+}
+
+void Plot::noteAll()
+{
+    ++generation_;
+    for (const std::unique_ptr<Line>& line : lines_) {
+        line->dataGeneration = generation_;
+    }
+}
+
+std::uint64_t Plot::lineGeneration(int line) const
+{
+    return at(line).dataGeneration;
+}
+
+std::uint64_t Plot::lineId(int line) const
+{
+    return at(line).id;
+}
+
 void Plot::fitAll()
 {
     // The free direction only. A share that has shrunk is honoured at once and
@@ -350,6 +379,7 @@ void Plot::fitAll()
                 line->readTime->stride *= 2;
             }
             line->forget();
+            line->dataGeneration = generation_;
         }
         if (!line->finished || line->pyramid.empty() || line->kind != LineKind::Line) {
             continue;
@@ -358,6 +388,7 @@ void Plot::fitAll()
         (void)fitToBudget(line->pyramid, each);
         if (line->pyramid.baseBucket() != was) {
             line->forget();
+            line->dataGeneration = generation_;
         }
     }
 }
@@ -373,6 +404,8 @@ int Plot::addLine(const double* values, long long count, std::string name)
         line->length = line->pyramid.length;
     }
     line->finished = true;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     lines_.push_back(std::move(line));
     fitAll();
     return lineCount() - 1;
@@ -397,6 +430,8 @@ int Plot::reserveLine(std::string name)
     ++generation_;
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     lines_.push_back(std::move(line));
     return lineCount() - 1;
 }
@@ -405,6 +440,7 @@ void Plot::beginReservedLine(int line, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Line || held.finished || held.builder != nullptr) {
         throw std::logic_error("plotcore::Plot: only a reserved line is begun");
     }
@@ -423,6 +459,7 @@ void Plot::appendToLine(int line, const double* values, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.builder != nullptr) {
         held.builder->add(values, count);
         if (drawArriving_) {
@@ -442,6 +479,7 @@ void Plot::setDrawArriving(bool on)
     for (const std::unique_ptr<Line>& line : lines_) {
         if (line->builder != nullptr) {
             line->forget();
+            line->dataGeneration = generation_;
         }
     }
 }
@@ -461,6 +499,7 @@ void Plot::finishLine(int line)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind == LineKind::Points) {
         if (held.finished) {
             return;
@@ -493,6 +532,7 @@ void Plot::setLineReader(int line, LineReader reader)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Line) {
         throw std::logic_error("plotcore::Plot: only a line reads: every other kind is held whole");
     }
@@ -527,6 +567,8 @@ int Plot::beginPoints(long long count, std::string name)
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Points;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     line->length = std::max<long long>(count, 0);
     line->arrivingX.reserve(static_cast<std::size_t>(line->length));
     line->arrivingY.reserve(static_cast<std::size_t>(line->length));
@@ -538,6 +580,7 @@ void Plot::appendPoints(int line, const double* x, const double* y, long long co
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Points || held.finished) {
         throw std::logic_error("plotcore::Plot: points go to a scatter still arriving");
     }
@@ -564,6 +607,7 @@ void Plot::setPointValues(int line, const double* values, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Points || !held.finished) {
         throw std::logic_error("plotcore::Plot: values go to a finished scatter");
     }
@@ -584,6 +628,7 @@ void Plot::setPointColours(int line, const std::uint8_t* rgba, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Points || !held.finished) {
         throw std::logic_error("plotcore::Plot: colours go to a finished scatter");
     }
@@ -602,6 +647,7 @@ void Plot::setPointLabels(int line, std::vector<std::string> labels)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Points || !held.finished) {
         throw std::logic_error("plotcore::Plot: labels go to a finished scatter");
     }
@@ -629,6 +675,8 @@ int Plot::addPath(const double* x, const double* y, long long count, std::string
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Path;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     line->length = count;
     line->pathX.assign(x, x + count);
     line->pathY.assign(y, y + count);
@@ -678,6 +726,8 @@ int Plot::addBins(const double* edges, const double* counts, long long count, st
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Bins;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     line->length = count;
     if (count > 0) {
         line->binEdges.assign(edges, edges + count + 1);
@@ -718,6 +768,8 @@ int Plot::addBand(const double* low, const double* high, long long count, std::s
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Band;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     const long long each = lineBudget() / (lineKindCount() + 2);
     if (count > 0) {
         line->pyramid = pyramidOf(low, count, baseBucketFor(count, each));
@@ -741,6 +793,8 @@ int Plot::addEnvelope(std::span<const int> lines, std::string name, bool mean)
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Band;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     line->envelope = true;
     line->envelopeMean = mean;
     line->members.assign(lines.begin(), lines.end());
@@ -1056,6 +1110,7 @@ void Plot::setGrid(int line, const double* x, long long xCount, const double* y,
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Grid) {
         throw std::logic_error("plotcore::Plot: only a map is a grid of values");
     }
@@ -1113,6 +1168,8 @@ int Plot::addGrid(const double* x, long long xCount, const double* y, long long 
     auto line = std::make_unique<Line>();
     line->name = std::move(name);
     line->kind = LineKind::Grid;
+    line->dataGeneration = generation_;
+    line->id = nextId_++;
     lines_.push_back(std::move(line));
     try {
         setGrid(lineCount() - 1, x, xCount, y, yCount, values);
@@ -1129,6 +1186,7 @@ void Plot::setGridMask(int line, const std::uint8_t* mask, long long count, Rgba
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Grid) {
         throw std::logic_error("plotcore::Plot: only a map's tiles are masked");
     }
@@ -1211,6 +1269,7 @@ void Plot::setName(int line, std::string name)
 {
     ++generation_;
     at(line).name = std::move(name);
+    at(line).dataGeneration = generation_;
 }
 
 long long Plot::length(int line) const
@@ -1254,6 +1313,7 @@ void Plot::setIndexAxis(double start, double step)
     indexStep_ = step;
     for (const std::unique_ptr<Line>& line : lines_) {
         line->forget();
+        line->dataGeneration = generation_;
     }
 }
 
@@ -1263,6 +1323,7 @@ void Plot::setTime(const double* values, long long count)
     time_ = TimeBase(values, count);
     for (const std::unique_ptr<Line>& line : lines_) {
         line->forget();
+        line->dataGeneration = generation_;
     }
 }
 
@@ -1270,6 +1331,7 @@ void Plot::setLineTime(int line, const double* values, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.pointed() || held.envelope) {
         throw std::logic_error("plotcore::Plot: a scatter's or a path's x is its own, and an "
                                "envelope's its lines'");
@@ -1291,6 +1353,7 @@ void Plot::setLineTimeReader(int line, long long count, LineReader reader)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind != LineKind::Line) {
         throw std::logic_error("plotcore::Plot: only a line reads its time");
     }
@@ -1501,6 +1564,7 @@ void Plot::setLineIndexAxis(int line, double start, double step)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.pointed() || held.envelope) {
         throw std::logic_error("plotcore::Plot: a scatter's or a path's x is its own, and an "
                                "envelope's its lines'");
@@ -1528,6 +1592,7 @@ void Plot::setLineDashed(int line, const std::uint8_t* flags, long long count)
 {
     ++generation_;
     Line& held = at(line);
+    held.dataGeneration = generation_;
     if (held.kind == LineKind::Points) {
         throw std::logic_error("plotcore::Plot: a scatter's points join nothing to dash");
     }
@@ -1682,6 +1747,9 @@ void Plot::setAppetite(Appetite appetite)
     ++generation_;
     appetite_ = appetite;
     fitAll();
+    for (const std::unique_ptr<Line>& line : lines_) {
+        line->dataGeneration = generation_;
+    }
 }
 
 void Plot::setBudgetBytes(long long bytes)
@@ -1689,6 +1757,9 @@ void Plot::setBudgetBytes(long long bytes)
     ++generation_;
     budgetBytes_ = std::max<long long>(bytes, 0);
     fitAll();
+    for (const std::unique_ptr<Line>& line : lines_) {
+        line->dataGeneration = generation_;
+    }
 }
 
 long long Plot::baseBucket(int line) const

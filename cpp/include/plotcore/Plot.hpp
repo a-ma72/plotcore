@@ -248,6 +248,8 @@ public:
     /// Counts every change to what is held, from 1: every call above that can
     /// change a picture, and none of the figure's news.
     [[nodiscard]] std::uint64_t generation() const override { return generation_; }
+    [[nodiscard]] std::uint64_t lineGeneration(int line) const override;
+    [[nodiscard]] std::uint64_t lineId(int line) const override;
     /// The window of x on screen, and whether the axis is logarithmic -- which
     /// decides what a column is.
     void setView(double xLow, double xHigh, bool xLog) override;
@@ -368,6 +370,9 @@ private:
     bool xLog_ = false;
     bool drawArriving_ = false;
     std::uint64_t generation_ = 1;
+    std::uint64_t nextId_ = 1;
+    void note(Line& line);
+    void noteAll();
     /// A count that lines drawn on several threads at once each add to.
     class Count
     {

@@ -2453,6 +2453,44 @@ static void svgFile(void)
     plotcore_figure_free(figure);
 }
 
+static void yAxes(void)
+{
+    plotcore_figure* figure = plotcore_figure_new();
+    CHECK(figure != NULL);
+    CHECK(plotcore_set_size(figure, 640, 400, 1) == PLOTCORE_OK);
+    double a[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    double b[8] = {10, 11, 12, 13, 14, 15, 16, 17};
+    int32_t first = -1;
+    CHECK(plotcore_add_line(figure, a, 8, "a", &first) == PLOTCORE_OK);
+    plotcore_scene* scene = plotcore_scene_new(figure);
+    CHECK(scene != NULL);
+    CHECK(plotcore_scene_y_axis_count(scene) == 1);
+    plotcore_y_axis axis;
+    CHECK(plotcore_scene_y_axis(scene, 0, &axis) == PLOTCORE_OK);
+    CHECK(axis.line == -1 && axis.box.width > 0 && axis.box.height > 0);
+    const plotcore_rect area = plotcore_scene_area(scene);
+    CHECK(axis.box.x + axis.box.width <= area.x + 0.5);
+    plotcore_scene_free(scene);
+
+    int32_t second = -1;
+    CHECK(plotcore_add_line(figure, b, 8, "b", &second) == PLOTCORE_OK);
+    CHECK(plotcore_set_line_bool(figure, first, "ownAxis", 1) == PLOTCORE_OK);
+    CHECK(plotcore_set_line_bool(figure, second, "ownAxis", 1) == PLOTCORE_OK);
+    scene = plotcore_scene_new(figure);
+    CHECK(scene != NULL);
+    CHECK(plotcore_scene_y_axis_count(scene) == 2);
+    plotcore_y_axis left;
+    plotcore_y_axis inner;
+    CHECK(plotcore_scene_y_axis(scene, 0, &left) == PLOTCORE_OK);
+    CHECK(plotcore_scene_y_axis(scene, 1, &inner) == PLOTCORE_OK);
+    CHECK(left.line >= 0 && inner.line >= 0 && left.line != inner.line);
+    CHECK(left.box.x + left.box.width <= inner.box.x + 0.5);
+    CHECK(inner.box.x + inner.box.width <= plotcore_scene_area(scene).x + 0.5);
+    CHECK(plotcore_scene_y_axis(scene, 2, &axis) == PLOTCORE_ERROR_RANGE);
+    plotcore_scene_free(scene);
+    plotcore_figure_free(figure);
+}
+
 int main(int argc, char** argv)
 {
     contract();
@@ -2461,6 +2499,7 @@ int main(int argc, char** argv)
     timeRead();
     envelope();
     svgFile();
+    yAxes();
     robust();
     if (argc >= 3) {
         Out out = {NULL, 0, 0};
