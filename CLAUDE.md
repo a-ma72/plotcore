@@ -212,7 +212,20 @@ answered:
   tell answers 0, and is drawn whole every frame, as the viewer's is), and a
   request naming the lines generation a host kept (`SceneRequest::linesHeld`)
   is answered without its lines (`Scene::linesLeftOut`), the rest laid out as
-  if they were there; `linesDrawn()` counts what a test counts by. Every
+  if they were there; `linesDrawn()` counts what a test counts by. **A line
+  keeps its drawing while it is what it was**: a source says what each line is
+  at and which it is while others come and go (`LineSource::lineGeneration`,
+  `lineId`; the defaults are `generation()` and the line's number), a figure
+  tells a change to the view, the size or a figure setting (`viewStamp_`) from
+  a change to one line's settings (`lineStamp_`), and a line whose three stand
+  is taken from the last scene (`HeldLines::One`) rather than folded again --
+  but only while the count of lines, the pane, the common view and that line's
+  window and colour stand too, because one line's setting moves those for the
+  others, and never a scatter, whose drawing is what says which points are
+  marked. A host is told the same through `DrawnLine::stamp`. The C
+  interface also names the y axes a scene numbered and where each stands
+  (`plotcore_scene_y_axis`, out of `Scene::yAxis` and `sideAxes`), for a host
+  that takes gestures on an axis. Every
   frame shares `kMaxVertices` between its lines (`maxColumnsFor`).
   `state()`/`restore()` write a view as JSON
   (`cpp/src/Json.*`), passing over what they cannot read as the viewer's saved
@@ -308,8 +321,11 @@ rather than by dimming the rest (`selectionStyle`), one element ringed over
 everything (`focusLine`, `focusElement`, which asks the source for the sample
 through `LineSource::sampleAt`), and a line drawn last at the accent's width
 without dimming any other (`emphasised`, per line where `highlighted` is per
-series). A line's points or marked samples are drawn as a circle, square,
-diamond, cross or plus, filled or hollow, at a size of its own (`marker`,
+series), or last at its own width (`front`, which does not thicken a folded
+stroke). A side axis stands where `axisOrder` puts it among the others, and a
+pointer inside a folded bar hits that line (`lineAt`, `pointAt`). A line's
+points or marked samples are drawn as a circle, square, diamond, cross or
+plus, filled or hollow, at a size of its own (`marker`,
 `markerFilled`, `markerSize`), and its legend swatch is that marker:
 `Markers.hpp` says each shape's geometry once, the image of a dense scatter
 paints the same shapes (`paintMarkers`, whose filled circle is the old disc to
