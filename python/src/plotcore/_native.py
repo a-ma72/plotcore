@@ -53,6 +53,16 @@ class Rect(Structure):
     _fields_ = [("x", c_double), ("y", c_double), ("width", c_double), ("height", c_double)]
 
 
+class YAxis(Structure):
+    _fields_ = [
+        ("line", c_int32),
+        ("group", c_int32),
+        ("low", c_double),
+        ("high", c_double),
+        ("box", Rect),
+    ]
+
+
 class LineInfo(Structure):
     _fields_ = [
         ("line", c_int32),
@@ -420,6 +430,7 @@ _DECLARATIONS = {
     "plotcore_scene_line_shade_colours": (_doubles, [_scene, c_int64]),
     "plotcore_scene_line_shades_across": (c_int32, [_scene, c_int64]),
     "plotcore_scene_line_casing": (c_int32, [_scene, c_int64]),
+    "plotcore_scene_line_stamp": (c_uint64, [_scene, c_int64]),
     "plotcore_scene_line_marker_elements": (_longs, [_scene, c_int64]),
     "plotcore_scene_line_marker_values": (_doubles, [_scene, c_int64]),
     "plotcore_scene_line_image": (_bytes, [_scene, c_int64]),
@@ -436,6 +447,8 @@ _DECLARATIONS = {
         c_int32,
         [_scene, _doubles, _doubles, POINTER(c_int32), POINTER(Rect)],
     ),
+    "plotcore_scene_y_axis_count": (c_int64, [_scene]),
+    "plotcore_scene_y_axis": (_status, [_scene, c_int64, POINTER(YAxis)]),
 }
 
 

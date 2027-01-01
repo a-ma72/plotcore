@@ -48,6 +48,7 @@ from .scene import (
     Rect,
     Scene,
     TextRole,
+    YAxis,
 )
 
 __all__ = [
@@ -79,6 +80,7 @@ __all__ = [
     "Reference",
     "Scene",
     "TextRole",
+    "YAxis",
     "abi_version",
     "palette",
     "palette_names",

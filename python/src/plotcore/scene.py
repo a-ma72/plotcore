@@ -151,6 +151,19 @@ class ColourAxis:
 
 
 @dataclass
+class YAxis:
+    """One y axis a scene numbered: the common one (`line` -1) or a line's
+    own, what it runs between, and where it stands, in pane pixels with y
+    down."""
+
+    line: int
+    group: int
+    low: float
+    high: float
+    rect: "Rect"
+
+
+@dataclass
 class Line:
     """One drawn line. Points are pane pixels with y down; `values` are the
     same points in the data's own units, for a host whose axes are its own.
@@ -179,7 +192,10 @@ class Line:
     `colour` (`colours_at`), and its runs and bars are cut at every one.
 
     `casing` says it is the edge around the line after it, which it has the
-    number of: painted as a line is, and not one to name."""
+    number of: painted as a line is, and not one to name.
+
+    `stamp` is what this drawing of the line is at: a host that keeps the
+    shapes of a line paints them again while this is what it was."""
 
     line: int
     colour: Colour
@@ -213,6 +229,7 @@ class Line:
     shade_colours: np.ndarray = field(default_factory=lambda: np.zeros((0, 4)))
     shades_across: bool = False
     casing: bool = False
+    stamp: int = 0
     x_low: float = 0.0
     x_high: float = 0.0
     own_x: bool = False
@@ -324,6 +341,9 @@ class Scene:
     band: Optional[Rect] = None
     #: The colour bar, while it is drawn.
     colour_axis: Optional[ColourAxis] = None
+    #: The y axes the scene numbered: the common one while it is numbered,
+    #: then each line's own, in the order they stand beside the pane.
+    y_axes: List[YAxis] = field(default_factory=list)
     #: What the lines are at, and whether they were left out because they are
     #: the ones the caller said it kept (Figure.scene's `lines_held`).
     lines_generation: int = 0
@@ -517,6 +537,7 @@ def copy_scene(handle) -> Scene:
                 ),
                 shades_across=bool(lib.plotcore_scene_line_shades_across(handle, index)),
                 casing=bool(lib.plotcore_scene_line_casing(handle, index)),
+                stamp=int(lib.plotcore_scene_line_stamp(handle, index)),
             )
         )
     scene.under = _marks(handle, lib.plotcore_scene_under_count(handle), lib.plotcore_scene_under)
@@ -562,4 +583,9 @@ def copy_scene(handle) -> Scene:
     if lib.plotcore_scene_colour_axis(handle, ctypes.byref(low), ctypes.byref(high),
                                       ctypes.byref(log), ctypes.byref(bar)):
         scene.colour_axis = ColourAxis(low.value, high.value, bool(log.value), _rect(bar))
+    for index in range(lib.plotcore_scene_y_axis_count(handle)):
+        axis = _native.YAxis()
+        if lib.plotcore_scene_y_axis(handle, index, ctypes.byref(axis)) == 0:
+            scene.y_axes.append(YAxis(axis.line, axis.group, axis.low, axis.high,
+                                      _rect(axis.box)))
     return scene

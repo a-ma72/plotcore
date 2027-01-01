@@ -560,6 +560,33 @@ def test_values_colour_the_points_through_a_bar_and_colours_of_their_own_beat_th
     assert np.allclose(scene.lines[0].marker_colours[:, :3], [1.0, 0.0, 0.0])
 
 
+def test_a_scene_names_the_y_axes_it_numbered():
+    one = figure_of(np.arange(20.0))
+    scene = one.scene()
+    assert [axis.line for axis in scene.y_axes] == [-1]
+    common = scene.y_axes[0].rect
+    assert common.width > 0 and common.x + common.width <= scene.area.x + 0.5
+
+    two = figure_of(np.arange(20.0), np.arange(20.0) + 10.0)
+    two.line(0).settings["ownAxis"] = True
+    two.line(1).settings["ownAxis"] = True
+    scene = two.scene()
+    assert len(scene.y_axes) == 2 and all(axis.line >= 0 for axis in scene.y_axes)
+    first, second = (axis.rect for axis in scene.y_axes)
+    assert first.x + first.width <= second.x + 0.5
+    assert second.x + second.width <= scene.area.x + 0.5
+
+
+def test_a_line_keeps_its_stamp_while_another_is_highlighted():
+    figure = figure_of(np.arange(200.0), np.arange(200.0) * 2.0)
+    before = {line.line: line.stamp for line in figure.scene().lines}
+    assert all(stamp != 0 for stamp in before.values())
+    figure.line(1).settings["emphasised"] = True
+    after = {line.line: line.stamp for line in figure.scene().lines}
+    assert after[0] == before[0]
+    assert after[1] != before[1]
+
+
 def test_lines_on_the_colour_axis_take_their_values_colour_and_a_missing_one_its_own():
     figure = Figure()
     for k in range(3):

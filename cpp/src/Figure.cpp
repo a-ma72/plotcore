@@ -3540,6 +3540,14 @@ Scene Figure::compose(const SceneRequest& request)
         if (!canHold) {
             return nullptr;
         }
+        // A scatter is drawn every time. Drawing one is what says which of
+        // its points are marked as selected, labelled and inked, and a held
+        // one said none of it: a scene asked twice lost the squares round
+        // its selection. Its walk has a memory of its own (PointMemory).
+        if (position < 0 || static_cast<std::size_t>(position) >= drawn_.size() ||
+            drawn_[static_cast<std::size_t>(position)].kind == LineKind::Points) {
+            return nullptr;
+        }
         const std::uint64_t id = source().lineId(line);
         const std::uint64_t data = source().lineGeneration(line);
         const std::uint64_t stamp =
