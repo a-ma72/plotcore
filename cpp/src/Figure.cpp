@@ -3512,10 +3512,31 @@ Scene Figure::compose(const SceneRequest& request)
     // A line's bars, stroke and opacity depend on how many lines share the
     // pane, so a count that moved draws every line again. The source still
     // holds the folds of a line whose samples did not change.
+    //
+    // One line's setting can change what another is drawn in, and a stamp of
+    // its own does not say so: an axis of its own widens the gutter and so
+    // narrows the pane, a line that joins a group or a stack moves the
+    // others' windows, and a line that leaves the common axis changes what
+    // that one fits. The golden script caught the first: a line kept the
+    // 1404 vertices of a pane 726 wide after the pane became 670. So the
+    // pane and the common view are asked of all, and a line's window and
+    // colour of each.
+    const std::array<double, 4> viewNow{camera_.viewMinX(), camera_.viewMaxX(),
+                                            camera_.viewMinY(), camera_.viewMaxY()};
+    const auto sameArea = [](const PaneRect& a, const PaneRect& b) {
+        return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+    };
+    const auto sameWindow = [](const LineWindow& a, const LineWindow& b) {
+        return a.own == b.own && a.axis == b.axis && a.low == b.low && a.high == b.high &&
+               a.logarithmic == b.logarithmic && a.fixed == b.fixed && a.baseLow == b.baseLow &&
+               a.baseHigh == b.baseHigh && a.ownX == b.ownX && a.xLow == b.xLow &&
+               a.xHigh == b.xHigh;
+    };
     const bool canHold = !request.picture && source().generation() != 0 && heldLines_ != nullptr &&
                          heldLines_->viewStamp == viewStamp_ && heldLines_->geometry == want &&
-                         heldLines_->ones.size() == static_cast<std::size_t>(count);
-    const auto heldOf = [&](int line) -> const HeldLines::One* {
+                         heldLines_->ones.size() == static_cast<std::size_t>(count) &&
+                         sameArea(heldLines_->area, lay.area) && heldLines_->view == viewNow;
+    const auto heldOf = [&](int line, int position) -> const HeldLines::One* {
         if (!canHold) {
             return nullptr;
         }
@@ -3527,7 +3548,10 @@ Scene Figure::compose(const SceneRequest& request)
                 : 1;
         for (const HeldLines::One& one : heldLines_->ones) {
             if (one.id == id && one.dataGeneration == data && one.lineStamp == stamp) {
-                return &one;
+                return sameWindow(one.window, windowOf(position)) &&
+                               one.colour == lineColour(line, position)
+                           ? &one
+                           : nullptr;
             }
         }
         return nullptr;
@@ -3537,7 +3561,7 @@ Scene Figure::compose(const SceneRequest& request)
         transformCopies_.resize(drawn_.size());
         for (int k = 0; k < count; ++k) {
             const int index = drawn_[static_cast<std::size_t>(k)].line;
-            if (heldOf(index) != nullptr) {
+            if (heldOf(index, k) != nullptr) {
                 redraw[static_cast<std::size_t>(k)] = 0;
             }
         }
@@ -3549,7 +3573,7 @@ Scene Figure::compose(const SceneRequest& request)
     for (int k = 0; !reused && k < count; ++k) {
         const int index = drawn_[static_cast<std::size_t>(k)].line;
         const std::size_t before = scene.lines.size();
-        if (const HeldLines::One* held = heldOf(index)) {
+        if (const HeldLines::One* held = heldOf(index, k)) {
             transformCopies_[static_cast<std::size_t>(k)] = held->transform;
             projected.push_back(held->projected);
             axes.push_back(held->axis);
@@ -3640,6 +3664,8 @@ Scene Figure::compose(const SceneRequest& request)
         HeldLines& held = *heldLines_;
         held.generation = linesNow;
         held.viewStamp = viewStamp_;
+        held.area = lay.area;
+        held.view = viewNow;
         held.geometry = want;
         held.projected = projected;
         held.axes = axes;
@@ -3663,6 +3689,7 @@ Scene Figure::compose(const SceneRequest& request)
             one.projected = projected[static_cast<std::size_t>(k)];
             one.axis = axes[static_cast<std::size_t>(k)];
             one.window = windows[static_cast<std::size_t>(k)];
+            one.colour = lineColour(index, k);
             one.legend = scene.legend[static_cast<std::size_t>(k)];
             if (static_cast<std::size_t>(k) < transformCopies_.size()) {
                 one.transform = transformCopies_[static_cast<std::size_t>(k)];
@@ -5960,7 +5987,6 @@ std::string Figure::state(bool withLines) const
             .set("shift", Value::of(line.shift))
             .set("pickable", Value::of(line.pickable))
             .set("emphasised", Value::of(line.emphasised))
-            .set("front", Value::of(line.front))
             .set("marker", Value::of(std::string(markerShapeName(line.marker))))
             .set("markerFilled", Value::of(line.markerFilled))
             .set("markerSize", Value::of(line.markerSize))
@@ -5973,6 +5999,11 @@ std::string Figure::state(bool withLines) const
             .set("markers", line.markers.has_value() ? Value::of(*line.markers) : Value());
         if (line.steps) {
             one.set("steps", Value::of(true));
+        }
+        // Written once set, as the settings after it are: a view saved without
+        // it is the view it was.
+        if (line.front) {
+            one.set("front", Value::of(true));
         }
         if (line.axisGroup != 0) {
             one.set("axisGroup", Value::of(static_cast<double>(line.axisGroup)));
