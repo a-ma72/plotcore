@@ -129,7 +129,7 @@ struct Painted {
     shapes: Vec<Shape>,
     /// The shapes of each drawing, found by its stamp: a line whose stamp is
     /// what it was is painted from these rather than meshed again.
-    held: HashMap<(u64, bool), Vec<Shape>>,
+    held: HeldShapes,
 }
 
 /// What a wheel notch is in egui's units, as Qt counts it: 120 eighths of a
@@ -869,6 +869,10 @@ pub fn line_shapes(
     shapes
 }
 
+/// The shapes of each drawing of a line, by its stamp and whether it is the
+/// casing.
+type HeldShapes = HashMap<(u64, bool), Vec<Shape>>;
+
 /// The same shapes as [`line_shapes`], each drawing kept by its stamp: a line
 /// whose stamp is what it was is taken from `held` rather than meshed again.
 /// Maps and scatter images stay on the whole-scene path, whose textures are
@@ -879,8 +883,8 @@ fn line_shapes_held(
     scene: &Scene,
     strokes: Strokes,
     pictures: &mut Pictures,
-    held: &HashMap<(u64, bool), Vec<Shape>>,
-) -> (Vec<Shape>, HashMap<(u64, bool), Vec<Shape>>) {
+    held: &HeldShapes,
+) -> (Vec<Shape>, HeldShapes) {
     let pictured = scene.lines.iter().any(|line| line.image.is_some());
     if pictured {
         return (line_shapes(painter, offset, scene, strokes, pictures), HashMap::new());

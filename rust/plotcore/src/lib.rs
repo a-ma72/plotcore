@@ -2632,7 +2632,9 @@ mod tests {
         let scene = two.scene().unwrap();
         assert_eq!(scene.y_axes.len(), 2);
         assert!(scene.y_axes.iter().all(|axis| axis.line >= 0));
-        assert!(scene.y_axes[0].rect.x + scene.y_axes[0].rect.width <= scene.y_axes[1].rect.x + 0.5);
+        assert!(
+            scene.y_axes[0].rect.x + scene.y_axes[0].rect.width <= scene.y_axes[1].rect.x + 0.5
+        );
         assert!(scene.y_axes[1].rect.x + scene.y_axes[1].rect.width <= scene.area.x + 0.5);
     }
 
