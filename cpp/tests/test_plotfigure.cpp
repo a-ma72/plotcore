@@ -442,8 +442,8 @@ TEST_CASE("a closer read below the base takes the element after it, for its last
         return true;
     });
     plot.setPaneColumns(256);
-    // A thousand elements across a run of 512 buckets: a bucket of four, finer
-    // than the base and coarser than the elements.
+    // A thousand elements across a run of 1024 buckets, four to a column: a
+    // bucket of two, finer than the base and coarser than the elements.
     plot.setView(4000.0, 5000.0, false);
     const PlotLine closer = plot.drawLine(line);
     REQUIRE(closer.summarised);
@@ -452,10 +452,10 @@ TEST_CASE("a closer read below the base takes the element after it, for its last
     const auto first = static_cast<long long>(closer.positionStart);
     REQUIRE(askedFirst == first);
     const long long span = askedCount - 1; // the run, and its seam after it
-    REQUIRE(span == 4 * 512);
+    REQUIRE(span == 2 * 1024);
     std::vector<double> want;
     std::vector<double> wantAt;
-    plotcore::reduceBucketsLocated(values.data() + first, span, 4, first, want, wantAt,
+    plotcore::reduceBucketsLocated(values.data() + first, span, 2, first, want, wantAt,
                                    values[static_cast<std::size_t>(first + span)]);
     REQUIRE(closer.count == static_cast<long long>(want.size()));
     for (std::size_t i = 0; i < want.size(); ++i) {
@@ -8808,4 +8808,94 @@ TEST_CASE("what is read in a filled bar is the sample at its mark, the low one b
     CHECK(std::abs(low.at.y() - foot) < 2.0);
     CHECK(std::abs(high.at.y() - top) < 2.0);
     CHECK(low.element != high.element);
+}
+
+namespace {
+
+/// A figure whose pane is `columns` wide, over `values`.
+Figure figureAcross(const std::vector<double>& values, double columns)
+{
+    Figure figure = figureOf({values}, columns + 60.0, 600.0);
+    double width = columns + 60.0;
+    for (int i = 0; i < 8 && figure.scene().area.width != columns; ++i) {
+        width += columns - figure.scene().area.width;
+        figure.setSize(width, 600.0);
+    }
+    REQUIRE(figure.scene().area.width == columns);
+    return figure;
+}
+
+/// Every point of the line's stroke, in the order it is drawn.
+std::vector<Point> strokeOf(const Scene& scene)
+{
+    std::vector<Point> points;
+    for (const auto& run : drawnOf(scene, 0).runs) {
+        points.insert(points.end(), run.begin(), run.end());
+    }
+    return points;
+}
+
+} // namespace
+
+TEST_CASE("spikes two columns apart are each drawn to the foot between them", "[figure][fold]")
+{
+    // The egui demo's walk, flat so that nothing here is random: a million
+    // samples with one standing out every 997th. At 532 elements a column a
+    // spike comes every 1.9 columns. The run was folded in buckets of up to
+    // two columns -- here the whole line's summary, 2.4 columns a bucket --
+    // and a bucket is two points, its least and its greatest in the order
+    // they came: a quarter of the spikes were gone, and 79 of the rest were
+    // joined peak to peak, a plateau where the line was at its foot.
+    std::vector<double> values(1'000'000, 0.0);
+    for (std::size_t i = 996; i < values.size(); i += 997) {
+        values[i] = 500.0;
+    }
+    Figure figure = figureAcross(values, 770.0);
+    const double span = 409446.0;
+    figure.setXView(500000.0 - span / 2.0, 500000.0 + span / 2.0);
+    const Scene scene = figure.scene();
+    const std::vector<Point> stroke = strokeOf(scene);
+    REQUIRE(stroke.size() > 2);
+
+    const auto [top, foot] = std::minmax_element(
+        stroke.begin(), stroke.end(), [](const Point& a, const Point& b) { return a.y() < b.y(); });
+    const double middle = (top->y() + foot->y()) / 2.0;
+    int peaks = 0;
+    int joined = 0;
+    double widest = 0.0;
+    for (std::size_t i = 0; i < stroke.size(); ++i) {
+        const bool high = stroke[i].y() < middle;
+        peaks += high ? 1 : 0;
+        if (i > 0 && high && stroke[i - 1].y() < middle) {
+            ++joined;
+            widest = std::max(widest, std::abs(stroke[i].x() - stroke[i - 1].x()));
+        }
+    }
+    // Every spike in the window, and none run into the next: two in one
+    // bucket are a column apart at most, which no eye tells from one.
+    CHECK(peaks >= static_cast<int>(span / 997.0) - 1);
+    CHECK(joined <= 2);
+    CHECK(widest <= 1.0);
+}
+
+TEST_CASE("a run of exactly two buckets a column is drawn as it was folded", "[figure][fold]")
+{
+    // A pane 768 wide is twelve of kColumnQuantum, so its columns are the
+    // source's. At 256 elements a column a bucket is 128, four values a
+    // column -- and the values at the run's ends made it a handful more than
+    // the projection draws value for value, so it folded them again, eight to
+    // a bucket: buckets two columns wide at 256.0 and one at 256.1.
+    std::vector<double> values(1 << 20);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        values[i] = std::sin(static_cast<double>(i) * 0.37) * (1.0 + static_cast<double>(i % 211));
+    }
+    Figure figure = figureAcross(values, 768.0);
+    for (const double perColumn : {128.0, 255.9, 256.0, 256.1, 300.0, 512.0}) {
+        INFO(perColumn << " elements a column");
+        figure.setXView(300000.0, 300000.0 + perColumn * 768.0);
+        const std::size_t points = strokeOf(figure.scene()).size();
+        // Two points a bucket, and a bucket no wider than a column.
+        CHECK(points >= 2 * 768);
+        CHECK(points <= 4 * 768 + 8);
+    }
 }

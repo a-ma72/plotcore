@@ -32,6 +32,9 @@ namespace {
 // stations a column drawn straight is a few thousand vertices more and the
 // picture the data actually has.
 constexpr double kSamplesPerColumn = 4.0;
+/// ...and the values of a summary past that which are its ends and not its
+/// density: the buckets the pane's edges cut and the value beyond each.
+constexpr std::int64_t kSummaryEnds = 8;
 
 // How far outside the pane a projected point is allowed to land.
 //
@@ -795,7 +798,16 @@ PlotProjected projectLine(const PlotLine& line, const PlotAxis& axis, const Plot
     }
     columns = std::max<std::int64_t>(columns, 1);
 
-    if (visible <= static_cast<std::int64_t>(kSamplesPerColumn) * columns) {
+    // A summary is let past by the few values at its ends. Plot folds a run
+    // at a bucket between half a column and one, two values each, so where a
+    // column is exactly two buckets the run is four values a column *and* the
+    // bucket at either edge of the pane and the value past it -- a handful
+    // over, and for that handful the envelope below folded it again at the
+    // next power of two, eight values to a bucket: a line at 256 elements a
+    // column on a pane 768 wide was drawn in buckets two columns wide, and
+    // at 256.1 in buckets of one.
+    const std::int64_t ends = line.summarised ? kSummaryEnds : 0;
+    if (visible <= static_cast<std::int64_t>(kSamplesPerColumn) * columns + ends) {
         // Zoomed in far enough that the envelope would emit more vertices than
         // there are values. Draw them.
         for (std::int64_t i = first; i <= last; ++i) {

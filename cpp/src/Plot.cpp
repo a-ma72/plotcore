@@ -1983,9 +1983,20 @@ void Plot::foldCloser(Line& line) const
     const auto length = static_cast<double>(drawnOf(line).length);
     low = std::clamp(low, 0.0, length);
     high = std::clamp(high, 0.0, length);
-    // The drawn run's resolution, as the viewer's: a run twice the pane, at
-    // the bucket that puts one of them on each column of it.
-    const int buckets = 2 * columns_;
+    // The drawn run: twice the pane, at a bucket no wider than a column of it.
+    //
+    // It was the viewer's resolution, as many buckets as the run has columns,
+    // and bucketFor rounds a bucket up to a power of two: so a bucket was
+    // between one column and two. Each bucket is two points, its least and its
+    // greatest in the order they came, and the stroke from one bucket to the
+    // next joins whichever came last to whichever comes first. Within a
+    // column nobody sees that join. Across two it is a stroke of its own: a
+    // walk with a one-sample spike every 1.9 columns, in buckets 1.9 columns
+    // wide, had 85 of its 410 spikes joined peak to peak, plateaus where the
+    // line was at its foot, and the ground showing between strokes two columns
+    // apart. Twice the buckets puts a bucket between half a column and one,
+    // and the same walk has one such join.
+    const int buckets = 4 * columns_;
     std::optional<PlotWindow> want = windowFor(low, high, drawnOf(line).length, buckets);
     const long long base = drawnOf(line).baseBucket();
     if (!want.has_value()) {
@@ -1999,9 +2010,26 @@ void Plot::foldCloser(Line& line) const
         if (!line.reader) {
             bucket = std::max(bucket, base);
         }
-        // A bucket not much finer is not worth a second fold: the summary's is
-        // the elements by the pane's columns, and not a power of two.
-        if (2 * line.stride < 3 * bucket) {
+        // A bucket no finer is not worth a second fold: the summary's is the
+        // elements by the pane's columns, and not a power of two.
+        //
+        // One up to half as coarse again was let stand too, and that was a
+        // bucket of up to three columns where the run before it had one of a
+        // column and a fifth. A million-sample walk with a spike every 997th
+        // went, in one step of the wheel, from buckets of 512 to the
+        // summary's 1300 at 532 elements a column: its strokes stood two and
+        // a half columns apart with the ground between them, a quarter of its
+        // spikes were gone, and 79 of the rest were joined peak to peak, a
+        // plateau where the line had been at its foot.
+        //
+        // So the summary stands where it is no coarser than the bucket
+        // wanted, and where its own bucket is no wider than a column, which
+        // it is whenever the whole line is on the pane: that is the picture
+        // it was folded for. Its stride is the elements by the columns,
+        // rounded up, so it is asked as that is: the least stride that puts
+        // what is seen on the pane's columns.
+        if (line.stride <= bucket ||
+            static_cast<double>(line.stride - 1) * columns_ < high - low) {
             line.window.reset();
             return;
         }
