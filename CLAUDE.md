@@ -155,7 +155,11 @@ answered:
   past half the line's share held as every stride-th element, the run drawn
   read again in `drawLine` -- which a figure asks before `drawAxis`, whose
   axis borrows it -- so a narrow view is the whole time base's picture to
-  the bit. Every picture is a fold of what is held; with no
+  the bit. Every picture is a fold of what is held, in buckets no
+  wider than a column of the pane (`foldCloser`: a run of four buckets to a
+  column of the pane it is twice as wide as, because a bucket is two points
+  and the stroke between two buckets wider than a column is a stroke the line
+  never drew); with no
   reader, a window finer than the base is drawn *at* the base rather than from
   the whole-line summary. Where no run shorter than the line exists but the
   summary is coarser than the pane, the run is the whole line
