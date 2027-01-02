@@ -8899,3 +8899,54 @@ TEST_CASE("a run of exactly two buckets a column is drawn as it was folded", "[f
         CHECK(points <= 4 * 768 + 8);
     }
 }
+
+TEST_CASE("what is read is a sample of the line: its own x, and the y it has there",
+          "[figure][adaptive][fold]")
+{
+    // What is drawn is rounded to the device, a bar a column and a mark a
+    // pixel. What is read is not: the number beside the pointer is a value
+    // the line has, at the x it is said to have it at, however many samples a
+    // column stands for and whichever bucket the summary folded it into.
+    std::vector<double> values(1'000'000);
+    std::uint32_t state = 12345;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        state = state * 1103515245u + 12345u;
+        values[i] = static_cast<double>((state >> 16) & 0x7fff) / 327.67 - 50.0;
+        if (i % 997 == 996) {
+            values[i] += 500.0;
+        }
+    }
+    Figure figure = figureAcross(values, 770.0);
+    FigureSettings settings = figure.settings();
+    settings.drawing = LineDrawing::Adaptive;
+    settings.cursor = true;
+    settings.legend = false;
+    figure.setSettings(settings);
+
+    int read = 0;
+    for (const double span : {1'000'000.0, 409'446.0, 197'120.0, 98'560.0, 30'000.0, 3'000.0, 300.0}) {
+        INFO(span << " samples across the pane");
+        figure.setXView(500'000.0 - span / 2.0, 500'000.0 + span / 2.0);
+        const Scene drawn = figure.scene();
+        const PaneRect area = drawn.area;
+        for (double px = area.x + 3.0; px < area.x + area.width; px += 23.0) {
+            for (const double part : {0.05, 0.3, 0.5, 0.7, 0.95}) {
+                figure.hover(px, area.y + area.height * part);
+                const Reading reading = figure.scene().reading;
+                if (!reading.valid) {
+                    continue;
+                }
+                REQUIRE(reading.element >= 0);
+                REQUIRE(reading.element < static_cast<long long>(values.size()));
+                ++read;
+                CHECK(reading.x == static_cast<double>(reading.element));
+                CHECK(reading.y == values[static_cast<std::size_t>(reading.element)]);
+                // And it is the sample under the pointer, to the column.
+                const double perColumn = span / area.width;
+                const double under = 500'000.0 - span / 2.0 + (px - area.x) * perColumn;
+                CHECK(std::abs(reading.x - under) <= std::max(2.0 * perColumn, 8.0));
+            }
+        }
+    }
+    CHECK(read > 500);
+}
